@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 
-import { requireOwnedProjectPath, requireOwnedSession, requireUserId } from '@/modules/access/index.js';
+import { requireOwnedProjectPath, requireAccessibleSession, requireUserId } from '@/modules/access/index.js';
 import { providerModelsService } from '@/modules/providers/index.js';
 import { findApplicationRoot, getModuleDirectory } from '@/shared/utils.js';
 
@@ -15,7 +15,7 @@ export const commandsRoutes = createCommandsRouter({
       const context = req.body?.context;
       const projectPath = req.body?.projectPath ?? context?.projectPath;
       if (typeof projectPath === 'string' && projectPath) requireOwnedProjectPath(userId, projectPath);
-      if (typeof context?.sessionId === 'string' && context.sessionId) requireOwnedSession(userId, context.sessionId);
+      if (typeof context?.sessionId === 'string' && context.sessionId) requireAccessibleSession(userId, context.sessionId);
       next();
     } catch (error) { next(error); }
   },

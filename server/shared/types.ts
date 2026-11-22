@@ -318,7 +318,35 @@ export type CompactionInfo = {
   error?: string | null;
 };
 
+/** Authenticated account that submitted a human transcript entry. */
+export type MessageSender = {
+  userId: string;
+  username: string;
+};
+
+/** Immutable lazy tool-group reference; payloads are addressed only within this session snapshot. */
+export type HistoryToolGroup = {
+  /** Live groups read mutable headers, while persisted snapshot groups are immutable. */
+  live?: boolean;
+  sessionId: string;
+  revision: string;
+  groupId: string;
+  count: number;
+  counts: Record<string, number>;
+  startTimestamp?: string;
+  endTimestamp: string;
+  /** Native identities reconcile live tools without matching their command text. */
+  toolIds?: string[];
+};
+
+/** Reference to an active run's private tool payload; no input/output is carried on the wire. */
+export type HistoryToolDetail = {sessionId:string;revision:string;id:string;version:number};
+
 export type NormalizedMessage = {
+  /** Compact realtime tool event; complete content stays on the backend. */
+  historyToolDetail?: HistoryToolDetail;
+  /** Outline-only tool aggregate; contains no tool inputs or outputs. */
+  historyToolGroup?: HistoryToolGroup;
   id: string;
   /**
    * The provider's own identifier for the transcript row this message came
@@ -342,6 +370,8 @@ export type NormalizedMessage = {
   runId?: string;
   runStartedAt?: number;
   role?: 'user' | 'assistant';
+  /** Server-attributed sender for a human message. Missing on unattributed history. */
+  sender?: MessageSender;
   content?: string;
   /** Codex assistant prose phase from a rollout; live SDK prose is commentary until the persisted final answer is loaded. */
   codexPhase?: 'commentary' | 'final_answer';
@@ -699,6 +729,8 @@ export type FetchHistoryOptions = {
  * Use this as the contract for APIs that return paginated conversation history.
  */
 export type FetchHistoryResult = {
+  /** Immutable disk-index revision for lazy history payloads. */
+  historyRevision?: string;
   messages: NormalizedMessage[];
   total: number;
   hasMore: boolean;
@@ -1022,6 +1054,8 @@ export type ProjectRepositoryRow = {
   custom_project_name: string | null;
   isStarred: number;
   isArchived: number;
+  /** Project collection, independent of how many session pages have loaded. */
+  isStashed?: number;
 };
 
 /**
@@ -1705,3 +1739,7 @@ export type ClaudeLocalCommandPayload = {
   commandMessage: string;
   commandArgs: string;
 };
+
+//----------------- SESSION LIST ORGANIZATION ------------
+/** Mutually exclusive filing states; moving a session never deletes its transcript. */
+export type SessionListState = 'project' | 'stashed' | 'archived';

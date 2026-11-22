@@ -1,4 +1,5 @@
 import { AppError } from '@/shared/utils.js';
+
 import { executeIsolationDocker } from './isolation-docker.service.js';
 
 const PROXY_READY_SCRIPT = String.raw`const net=require("net");const end=Date.now()+30000;function probe(){const s=net.connect(18080,"127.0.0.1");let done=false;function finish(ok){if(done)return;done=true;s.destroy();if(ok)process.exit(0);if(Date.now()>=end){console.error("CLOUDCLI_PROXY_NOT_READY");process.exit(71)}setTimeout(probe,200)}s.setTimeout(500,()=>finish(false));s.once("error",()=>finish(false));s.once("connect",()=>finish(true))}probe()`;

@@ -1,23 +1,15 @@
-import { clearDesktopSessionNotifications, getHubStorageKey, isHubRuntime } from '@/shared/utils';
-import { openConversationSearch } from '@/shared/hubSearch';
-import type { ConversationSearchStream } from '@/shared/hubSearch';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { api } from '@/shared/api';
-import { readUserPreference, writeUserPreference, hasHydratedUserPreferences, subscribeToUserPreferences } from '@/shared/userSettings';
+import type { ConversationSearchStream } from '@/shared/hubSearch';
+import { openConversationSearch } from '@/shared/hubSearch';
+import { clearDesktopSessionNotifications, getHubStorageKey, isHubRuntime } from '@/shared/utils';
 import { usePaletteOps } from '@/modules/command-palette';
-import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, SessionTitleSearchResult, SessionWithProvider, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
-import {
-  filterProjects,
-  getAllSessions,
-  sortProjects,
-} from '@/modules/sidebar/utils/sidebarProjectFormatting';
-import {
-  clearLegacyStarredProjectIds,
-  readLegacyStarredProjectIds,
-  readProjectSortOrder,
-} from '@/modules/sidebar/utils/sidebarStoredPreferences';
+import { filterProjects, getAllSessions, sortProjects } from '@/modules/sidebar/utils/sidebarProjectFormatting';
+import { clearLegacyStarredProjectIds, readLegacyStarredProjectIds, readProjectSortOrder } from '@/modules/sidebar/utils/sidebarStoredPreferences';
+import { api } from '@/shared/api';
+import type { ActiveSidebarRename, ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, PendingSidebarDeletion, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, SessionTitleSearchResult, SessionWithProvider, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
+import { hasHydratedUserPreferences, readUserPreference, subscribeToUserPreferences, writeUserPreference } from '@/shared/userSettings';
 
 
 const EXPANDED_PROJECTS_STORAGE_KEY = 'cloudcli-expanded-projects';
@@ -105,13 +97,11 @@ export function useSidebarController({
   keepProjectsExpanded = false,
 }: UseSidebarControllerArgs) {
   const paletteOps = usePaletteOps();
-  // Remember whether a saved set existed before the first persistence effect.
-  const restoredExpandedProjects = useRef<Set<string> | null>(null);
-  // Project expansion is browser-local; the opt-in preference follows the user.
-  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => {
-    restoredExpandedProjects.current = keepProjectsExpanded ? readExpandedProjects() : null;
-    return restoredExpandedProjects.current ?? new Set();
-  });
+  // Retain the initial storage snapshot without mutating a ref during initialization.
+  const [initialExpandedProjects] = useState(() => keepProjectsExpanded ? readExpandedProjects() : null);
+  const restoredExpandedProjects = useRef(initialExpandedProjects);
+  // Expansion changes independently from the initial preference snapshot.
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => initialExpandedProjects ?? new Set());
   // Detect preference hydration as well as a live toggle without overwriting saved groups.
   const previousKeepProjectsExpanded = useRef(keepProjectsExpanded);
   // Distinguish the initial restored selection from subsequent navigation.
@@ -132,6 +122,7 @@ export function useSidebarController({
       const saved = readExpandedProjects();
       restoredExpandedProjects.current = saved;
       if (saved) {
+        // eslint-disable-next-line react/set-state-in-effect -- Synchronize persisted navigation preferences and cancellable backend list/search lifecycles.
         setExpandedProjects(saved);
         return;
       }
@@ -155,7 +146,8 @@ export function useSidebarController({
   // session cannot both be mid-rename. See ActiveSidebarRename.
   const [activeRename, setActiveRename] = useState<ActiveSidebarRename | null>(null);
   const [showNewProject, setShowNewProject] = useState(false);
-  const [initialSessionsLoaded, setInitialSessionsLoaded] = useState<Set<string>>(new Set());
+  const initialSessionsLoaded = useMemo(() => new Set(isLoading ? [] : projects
+    .filter(project => Array.isArray(project.sessions)).map(project => project.projectId)), [projects, isLoading]);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [projectSortOrder, setProjectSortOrder] = useState<ProjectSortOrder>('name');
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -180,6 +172,12 @@ export function useSidebarController({
   const [isSearching, setIsSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState<SearchProgress | null>(null);
   const [archivedProjects, setArchivedProjects] = useState<ArchivedProjectListItem[]>([]);
+  // Stashed sessions are persisted by each backend and grouped just like archived sessions.
+  // Old/offline backends must not make an unavailable collection look empty.
+  const [stashedUnavailable,setStashedUnavailable]=useState(false);
+  // Persisted stashed folders include empty projects, not just folders inferred from session rows.
+  const [stashedProjects, setStashedProjects] = useState<ArchivedProjectListItem[]>([]);
+  const [stashedSessions, setStashedSessions] = useState<ArchivedSessionListItem[]>([]);
   const [archivedSessions, setArchivedSessions] = useState<ArchivedSessionListItem[]>([]);
   const [isArchivedSessionsLoading, setIsArchivedSessionsLoading] = useState(false);
   const [recentConversations, setRecentConversations] = useState<RecentConversationListItem[]>([]);
@@ -216,10 +214,6 @@ export function useSidebarController({
   }, []);
 
   useEffect(() => {
-    setInitialSessionsLoaded(new Set());
-  }, [projects]);
-
-  useEffect(() => {
     // Auto-expand only when the selected project identity changes.
     // Depending on the full `selectedProject` object (or `selectedSession`) causes
     // websocket-driven list refreshes to re-open projects users manually collapsed.
@@ -242,18 +236,6 @@ export function useSidebarController({
     });
   }, [selectedProject?.projectId, keepProjectsExpanded]);
 
-  useEffect(() => {
-    if (projects.length > 0 && !isLoading) {
-      const loadedProjects = new Set<string>();
-      projects.forEach((project) => {
-        if (project.sessions && project.sessions.length >= 0) {
-          loadedProjects.add(project.projectId);
-        }
-      });
-      setInitialSessionsLoaded(loadedProjects);
-    }
-  }, [projects, isLoading]);
-
   // The sort order used to be polled once a second (plus a `storage` listener
   // for other tabs) because nothing announced a change. The preference store
   // notifies on every write and on every hydrate, so both are unnecessary.
@@ -274,9 +256,11 @@ export function useSidebarController({
     setIsArchivedSessionsLoading(true);
 
     try {
-      const [archivedProjectsResponse, archivedSessionsResponse] = await Promise.all([
+      const [archivedProjectsResponse, archivedSessionsResponse, stashedResponse, stashedProjectsResponse] = await Promise.all([
         api.archivedProjects(),
         api.getArchivedSessions(),
+        typeof api.getStashedSessions==='function'?api.getStashedSessions().catch(()=>null):Promise.resolve(null),
+        typeof api.stashedProjects === 'function' ? api.stashedProjects().catch(() => null) : Promise.resolve(null),
       ]);
 
       if (!archivedProjectsResponse.ok) {
@@ -295,14 +279,29 @@ export function useSidebarController({
         ? archivedSessionsPayload.data.sessions.filter((session) => !session.projectId || !archivedProjectIds.has(session.projectId))
         : [];
 
+      setStashedUnavailable(typeof api.getStashedSessions==='function'&&!stashedResponse?.ok);
+      if(stashedResponse?.ok){const payload=await stashedResponse.json() as ArchivedSessionsApiPayload;setStashedSessions(payload.data?.sessions??[]);}
+      if (stashedProjectsResponse?.ok) {
+        const payload = await stashedProjectsResponse.json() as ArchivedProjectsApiPayload;
+        setStashedProjects(payload.data?.projects ?? []);
+      }
       setArchivedProjects(nextProjects);
-      setArchivedSessions(nextStandaloneSessions);
+      setArchivedSessions(Array.isArray(archivedSessionsPayload.data?.sessions)?archivedSessionsPayload.data.sessions:nextStandaloneSessions);
     } catch (error) {
       console.error('[Sidebar] Failed to load archived sessions:', error);
     } finally {
       setIsArchivedSessionsLoading(false);
     }
   }, []);
+
+  useEffect(()=>{
+    if(searchMode!=='stashed' && searchMode!=='archived')return;
+    // eslint-disable-next-line react/set-state-in-effect -- Synchronize persisted navigation preferences and cancellable backend list/search lifecycles.
+    void fetchArchivedSessions();
+    const refresh=()=>void fetchArchivedSessions();
+    const timer=setInterval(refresh,10000);window.addEventListener('focus',refresh);
+    return()=>{clearInterval(timer);window.removeEventListener('focus',refresh);};
+  },[searchMode,fetchArchivedSessions]);
 
   const fetchRecentConversationsPage = useCallback(async (offset: number, append: boolean) => {
     const requestSequence = ++recentConversationsSeqRef.current;
@@ -398,6 +397,7 @@ export function useSidebarController({
   }, [onRefresh]);
 
   useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- Synchronize persisted navigation preferences and cancellable backend list/search lifecycles.
     void fetchArchivedSessions();
   }, [fetchArchivedSessions]);
 
@@ -406,6 +406,7 @@ export function useSidebarController({
       return;
     }
 
+    // eslint-disable-next-line react/set-state-in-effect -- Synchronize persisted navigation preferences and cancellable backend list/search lifecycles.
     reloadRecentConversations();
   }, [debouncedSearchQuery, reloadRecentConversations, searchMode]);
 
@@ -444,17 +445,9 @@ export function useSidebarController({
     return changed ? next : recentConversations;
   }, [projects, recentConversations]);
 
-  useEffect(() => {
-    if (searchMode !== 'archived') {
-      return;
-    }
-
-    // Refresh archive contents when the archived tab opens so restore actions
-    // and background synchronizer updates are reflected without a full reload.
-    void fetchArchivedSessions();
-  }, [fetchArchivedSessions, searchMode]);
 
   useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- Synchronize persisted navigation preferences and cancellable backend list/search lifecycles.
     setOptimisticStarByProjectId((previous) => {
       if (previous.size === 0) {
         return previous;
@@ -503,6 +496,7 @@ export function useSidebarController({
     const query = debouncedSearchQuery;
     if (searchMode !== 'conversations' || query.length < 2) {
       searchSeqRef.current += 1;
+      // eslint-disable-next-line react/set-state-in-effect -- Synchronize persisted navigation preferences and cancellable backend list/search lifecycles.
       setConversationResults(null);
       setSearchProgress(null);
       setIsSearching(false);
@@ -793,23 +787,22 @@ export function useSidebarController({
 
   // Date sorting remembers the last displayed order between live project
   // updates; a fresh load clears it so the new list starts in exact time order.
-  const previousProjectOrderRef = useRef<{ sortOrder: ProjectSortOrder; ids: string[] } | null>(null);
-  const sortedProjects = useMemo(
-    () => sortProjects(
-      projectsWithResolvedStarState,
-      projectSortOrder,
-      !isLoading && previousProjectOrderRef.current?.sortOrder === projectSortOrder
-        ? previousProjectOrderRef.current.ids
-        : undefined,
-      recentlyCreatedProjectIds,
-    ),
-    [isLoading, projectSortOrder, projectsWithResolvedStarState, recentlyCreatedProjectIds],
-  );
-  useEffect(() => {
-    previousProjectOrderRef.current = isLoading
-      ? null
-      : { sortOrder: projectSortOrder, ids: sortedProjects.map((project) => project.projectId) };
-  }, [isLoading, projectSortOrder, sortedProjects]);
+  // Remember displayed order as render state, so live inserts do not reshuffle equal dates.
+  const [previousProjectOrder, setPreviousProjectOrder] = useState<{ sortOrder: ProjectSortOrder; ids: string[] } | null>(null);
+  const sortedProjects = useMemo(() => sortProjects(
+    projectsWithResolvedStarState,
+    projectSortOrder,
+    !isLoading && previousProjectOrder?.sortOrder === projectSortOrder ? previousProjectOrder.ids : undefined,
+    recentlyCreatedProjectIds,
+  ), [isLoading, projectSortOrder, projectsWithResolvedStarState, recentlyCreatedProjectIds, previousProjectOrder]);
+  const displayedIds = sortedProjects.map(project => project.projectId);
+  if (isLoading && previousProjectOrder) {
+    setPreviousProjectOrder(null);
+  } else if (!isLoading && (previousProjectOrder?.sortOrder !== projectSortOrder
+    || displayedIds.length !== previousProjectOrder.ids.length
+    || displayedIds.some((id, index) => id !== previousProjectOrder.ids[index]))) {
+    setPreviousProjectOrder({ sortOrder: projectSortOrder, ids: displayedIds });
+  }
 
   const runningProjects = useMemo(() => {
     if (activeSessionIds.size === 0) {
@@ -1240,7 +1233,7 @@ export function useSidebarController({
 
   const refreshProjects = useCallback(async () => {
     // A user-requested reload starts from exact send-time order again.
-    previousProjectOrderRef.current = null;
+    setPreviousProjectOrder(null);
     setIsRefreshing(true);
     try {
       await Promise.all([
@@ -1353,6 +1346,10 @@ export function useSidebarController({
     runningSessionsCount,
     archivedProjects: filteredArchivedProjects,
     archivedSessions: filteredArchivedSessions,
+    stashedSessions,
+    stashedProjects,
+    stashedUnavailable,
+    refreshSessionCollections: fetchArchivedSessions,
     archivedSessionsCount: archivedProjects.length + archivedSessions.length,
     isArchivedSessionsLoading,
     recentConversations: recentConversationsWithCurrentTitles,

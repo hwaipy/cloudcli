@@ -30,6 +30,16 @@ export function requireOwnedProject(userId: number, projectId: string): void {
   }
 }
 
+/**
+ * Used by projects, providers and realtime services to scope session collaboration.
+ * Only authenticated callers may use the unfiltered scope provided by trial mode.
+ */
+export function sessionOwnerScope(userId: number): number | undefined {
+  return Number.isSafeInteger(userId) && userId > 0 && process.env.CLOUDCLI_SHARE_SESSIONS === 'true'
+    ? undefined
+    : userId;
+}
+
 /** Used by new-session and path-based routes before touching a workspace. */
 export function requireOwnedProjectPath(userId: number, projectPath: string): void {
   const project = projectsDb.getProjectPath(projectPath);
@@ -39,13 +49,14 @@ export function requireOwnedProjectPath(userId: number, projectPath: string): vo
 }
 
 /** Used by provider routes and chat runs before reading or mutating a session. */
-export function requireOwnedSession(userId: number, sessionId: string): void {
-  if (!sessionsDb.getSessionById(sessionId, userId)) {
+export function requireAccessibleSession(userId: number, sessionId: string): void {
+  if (!canAccessSession(userId, sessionId)) {
     throw new AppError('Session not found.', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
   }
 }
 
-/** Used by realtime broadcasts to select only the session owner's clients. */
-export function ownsSession(userId: number, sessionId: string): boolean {
-  return Boolean(sessionsDb.getSessionById(sessionId, userId));
+/** Used by WebSocket and provider routes to enforce the configured session access scope. */
+export function canAccessSession(userId: number, sessionId: string): boolean {
+  return Number.isSafeInteger(userId) && userId > 0
+    && Boolean(sessionsDb.getSessionById(sessionId, sessionOwnerScope(userId)));
 }

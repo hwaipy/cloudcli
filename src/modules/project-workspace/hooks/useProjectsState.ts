@@ -1,15 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
 
 import { api } from '@/shared/api';
 import { writeDraftText } from '@/shared/chatDrafts';
 import { isHubRuntime, getHubResourceBackend, registerHubResourceBackend } from '@/shared/utils';
-import type { ServerEvent,
-  AppTab,
-  LLMProvider,
-  LoadingProgress,
-  Project,
-  ProjectSession,IsSessionProcessing } from '@/shared/types';
+import type { ServerEvent, AppTab, LLMProvider, LoadingProgress, Project, ProjectSession, IsSessionProcessing } from '@/shared/types';
 import { mergeProjectSelectionMetadata } from '@/modules/project-workspace/utils/projectSelectionMetadata';
 import { readSelectedProvider } from '@/shared/selectedProvider';
 
@@ -444,7 +439,8 @@ export function useProjectsState({
     }
   }, [activeTab]);
 
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  // Mobile launches reveal the project drawer once; subsequent navigation controls dismissal.
+  const [sidebarOpen, setSidebarOpen] = useState(isMobile);
   const [isLoadingProjects, setIsLoadingProjects] = useState(true);
   const [loadingProgress, setLoadingProgress] = useState<LoadingProgress | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -492,13 +488,13 @@ export function useProjectsState({
    * re-subscribing on every state change would risk missing events.
    */
   const selectedSessionRef = useRef(selectedSession);
-  selectedSessionRef.current = selectedSession;
+  useLayoutEffect(() => { selectedSessionRef.current = selectedSession; }, [selectedSession]);
   const selectedProjectRef = useRef(selectedProject);
-  selectedProjectRef.current = selectedProject;
+  useLayoutEffect(() => { selectedProjectRef.current = selectedProject; }, [selectedProject]);
   const projectsRef = useRef(projects);
-  projectsRef.current = projects;
+  useLayoutEffect(() => { projectsRef.current = projects; }, [projects]);
   const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
+  useLayoutEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
   /** URL session id whose backend lookup already ran (or is in flight) — one attempt per id. */
   const sessionLookupRef = useRef<string | null>(null);
   /**
@@ -751,12 +747,14 @@ export function useProjectsState({
       return;
     }
 
+    // eslint-disable-next-line react/set-state-in-effect -- The navigation/bootstrap effect coordinates backend hydration with stable URL selection.
     void hydrateProjectTaskMaster(selectedProject.projectId);
   }, [hydrateProjectTaskMaster, selectedProject?.projectId]);
 
   // Auto-select the project when there is only one, so the user lands on the new session page
   useEffect(() => {
     if (!isLoadingProjects && projects.length === 1 && !selectedProject && !sessionId) {
+      // eslint-disable-next-line react/set-state-in-effect -- The navigation/bootstrap effect coordinates backend hydration with stable URL selection.
       setSelectedProject(projects[0]);
     }
   }, [isLoadingProjects, projects, selectedProject, sessionId]);
@@ -767,6 +765,9 @@ export function useProjectsState({
   // "suppress updates while a run is active" protection is needed anymore.
   useEffect(() => {
     const handleEvent = (event: ServerEvent) => {
+      if(event.kind==='session_list_state_changed' || event.kind==='project_list_state_changed'){
+        void refreshProjectsSilently();return;
+      }
       // The project list is maintained purely by incremental `session_upserted`
       // deltas, so anything that happened while the socket was down is missing
       // from it until something else forces a refresh. Chat re-syncs itself on
@@ -936,6 +937,7 @@ export function useProjectsState({
           selectedSession?.id !== sessionId || selectedSession.__provider !== normalizedSession.__provider;
 
         if (shouldUpdateProject) {
+          // eslint-disable-next-line react/set-state-in-effect -- The navigation/bootstrap effect coordinates backend hydration with stable URL selection.
           setSelectedProject(project);
         }
         if (shouldUpdateSession) {

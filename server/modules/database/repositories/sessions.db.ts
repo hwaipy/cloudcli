@@ -1,3 +1,4 @@
+import type { SessionListState } from '@/shared/types.js';
 import { getConnection } from '@/modules/database/connection.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
@@ -19,6 +20,8 @@ type SessionRow = {
   /** The app session this one was branched from; NULL unless it is a fork. */
   forked_from_session_id: string | null;
   isArchived: number;
+  /** Added filing flag; absent only on legacy/mock row objects. */
+  isStashed?: number;
   created_at: string;
   updated_at: string;
   last_user_message_at: string | null;
@@ -30,7 +33,7 @@ type RecentSessionsPage = {
 };
 
 const SESSION_ROW_COLUMNS =
-  'session_id, owner_user_id, provider, provider_session_id, project_path, jsonl_path, custom_name, model, effort, permission_mode, forked_from_session_id, isArchived, created_at, updated_at, last_user_message_at';
+  'session_id, owner_user_id, provider, provider_session_id, project_path, jsonl_path, custom_name, model, effort, permission_mode, forked_from_session_id, isArchived, isStashed, created_at, updated_at, last_user_message_at';
 
 const SQLITE_UTC_TIMESTAMP_REGEX = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 
@@ -109,7 +112,7 @@ export const sessionsDb = {
     const upsert = db.transaction(() => {
       // First, ensure the project path is recorded in the projects table,
       // since it's a foreign key in the sessions table.
-      projectsDb.createProjectPath(normalizedProjectPath);
+      if (!projectsDb.getProjectPath(normalizedProjectPath)) projectsDb.createProjectPath(normalizedProjectPath);
       const ownerUserId = projectsDb.getProjectPath(normalizedProjectPath)?.owner_user_id ?? null;
 
       const existing = db
@@ -127,7 +130,7 @@ export const sessionsDb = {
              updated_at = COALESCE(?, CURRENT_TIMESTAMP),
              project_path = ?,
              jsonl_path = ?,
-             isArchived = CASE WHEN ? IS NULL OR julianday(?) > julianday(updated_at) THEN 0 ELSE isArchived END,
+             isArchived = CASE WHEN sidebar_state_explicit = 1 THEN isArchived WHEN ? IS NULL OR julianday(?) > julianday(updated_at) THEN 0 ELSE isArchived END,
              custom_name = CASE
                WHEN session_id <> provider_session_id AND custom_name IS NOT NULL THEN custom_name
                ELSE COALESCE(?, custom_name)
@@ -159,7 +162,7 @@ export const sessionsDb = {
            updated_at = excluded.updated_at,
            project_path = excluded.project_path,
            jsonl_path = excluded.jsonl_path,
-           isArchived = CASE WHEN ? IS NULL OR julianday(excluded.updated_at) > julianday(sessions.updated_at) THEN 0 ELSE sessions.isArchived END,
+           isArchived = CASE WHEN sessions.sidebar_state_explicit = 1 THEN sessions.isArchived WHEN ? IS NULL OR julianday(excluded.updated_at) > julianday(sessions.updated_at) THEN 0 ELSE sessions.isArchived END,
            custom_name = CASE
              WHEN sessions.session_id <> sessions.provider_session_id AND sessions.custom_name IS NOT NULL
                THEN sessions.custom_name
@@ -203,7 +206,7 @@ export const sessionsDb = {
     const db = getConnection();
     const normalizedProjectPath = normalizeProjectPathForProvider(provider, projectPath);
 
-    projectsDb.createProjectPath(normalizedProjectPath);
+    if (!projectsDb.getProjectPath(normalizedProjectPath)) projectsDb.createProjectPath(normalizedProjectPath);
     const ownerUserId = projectsDb.getProjectPath(normalizedProjectPath)?.owner_user_id ?? null;
 
     db.prepare(
@@ -237,7 +240,7 @@ export const sessionsDb = {
     const db = getConnection();
     const normalizedProjectPath = normalizeProjectPathForProvider(input.provider, input.projectPath);
 
-    projectsDb.createProjectPath(normalizedProjectPath);
+    if (!projectsDb.getProjectPath(normalizedProjectPath)) projectsDb.createProjectPath(normalizedProjectPath);
     const ownerUserId = sessionsDb.getSessionById(input.forkedFromSessionId)?.owner_user_id
       ?? projectsDb.getProjectPath(normalizedProjectPath)?.owner_user_id ?? null;
 
@@ -583,8 +586,8 @@ export const sessionsDb = {
   getRecentSessionsPage(limit: number, offset: number, ownerUserId?: number): RecentSessionsPage {
     const db = getConnection();
     const visibilityClause = `
-      sessions.isArchived = 0
-      AND (projects.isArchived IS NULL OR projects.isArchived = 0)
+      sessions.isArchived = 0 AND sessions.isStashed = 0
+      AND (projects.isArchived IS NULL OR (projects.isArchived = 0 AND projects.isStashed = 0))
       AND (? IS NULL OR sessions.owner_user_id = ?)
     `;
     const rows = db
@@ -617,14 +620,36 @@ export const sessionsDb = {
    * Archived rows are intentionally queried separately so the caller can render
    * them in a dedicated view without reintroducing them into active session lists.
    */
+  /** Providers lists stashed sessions separately without changing transcript/runtime state. */
+  getStashedSessions(ownerUserId?: number): SessionRow[] {
+    const rows=getConnection().prepare(`SELECT ${SESSION_ROW_COLUMNS} FROM sessions WHERE isArchived = 0 AND (isStashed = 1 OR EXISTS (SELECT 1 FROM projects WHERE projects.project_path = sessions.project_path AND projects.isStashed = 1)) AND NOT EXISTS (SELECT 1 FROM projects WHERE projects.project_path = sessions.project_path AND projects.isArchived = 1) AND (? IS NULL OR owner_user_id = ?) ORDER BY julianday(COALESCE(last_user_message_at, created_at)) DESC, session_id DESC`).all(ownerUserId??null,ownerUserId??null) as SessionRow[];
+    return normalizeSessionRows(rows);
+  },
+
+  /** Atomically files one session in exactly one of the three sidebar collections. */
+  updateSessionListState(sessionId: string, state: SessionListState): void {
+    const db=getConnection();
+    db.transaction(()=>{
+      const row=db.prepare('SELECT project_path FROM sessions WHERE session_id=?').get(sessionId) as {project_path:string}|undefined;
+      const parent=row?.project_path?db.prepare('SELECT isArchived, isStashed FROM projects WHERE project_path=?').get(row.project_path) as {isArchived:number;isStashed:number}|undefined:undefined;
+      if ((parent?.isArchived && state !== 'archived') || (parent?.isStashed && state === 'project')) {
+        // Moving one item out restores its folder, while all siblings retain
+        // their effective Archived state instead of being silently restored.
+        db.prepare('UPDATE sessions SET isArchived=?,isStashed=?,sidebar_state_explicit=1 WHERE project_path=? AND session_id!=?').run(parent!.isArchived ? 1 : 0, parent!.isArchived ? 0 : 1, row!.project_path,sessionId);
+        db.prepare('UPDATE projects SET isArchived=0,isStashed=? WHERE project_path=?').run(state === 'stashed' ? 1 : 0, row!.project_path);
+      }
+      db.prepare('UPDATE sessions SET isArchived = ?, isStashed = ?, sidebar_state_explicit=1 WHERE session_id = ?').run(state==='archived'?1:0,state==='stashed'?1:0,sessionId);
+    })();
+  },
+
   getArchivedSessions(ownerUserId?: number): SessionRow[] {
     const db = getConnection();
     const rows = db
       .prepare(
-        `SELECT ${SESSION_ROW_COLUMNS}
-         FROM sessions
-         WHERE isArchived = 1 AND (? IS NULL OR owner_user_id = ?)
-         ORDER BY datetime(COALESCE(updated_at, created_at)) DESC, session_id DESC`
+        `SELECT ${SESSION_ROW_COLUMNS.split(',').map(column=>'sessions.'+column.trim()).join(',')}
+         FROM sessions LEFT JOIN projects ON projects.project_path=sessions.project_path
+         WHERE (sessions.isArchived = 1 OR projects.isArchived = 1) AND (? IS NULL OR sessions.owner_user_id = ?)
+         ORDER BY datetime(COALESCE(sessions.updated_at, sessions.created_at)) DESC, sessions.session_id DESC`
       )
       .all(ownerUserId ?? null, ownerUserId ?? null) as SessionRow[];
 
@@ -639,7 +664,7 @@ export const sessionsDb = {
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
          WHERE project_path = ?
-           AND isArchived = 0`
+           AND isArchived = 0 AND isStashed = 0`
       )
       .all(normalizedProjectPath) as SessionRow[];
 
@@ -672,7 +697,7 @@ export const sessionsDb = {
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
          WHERE project_path = ?
-           AND isArchived = 0
+           AND isArchived = 0 AND isStashed = 0
          ORDER BY julianday(COALESCE(last_user_message_at, created_at)) DESC, session_id DESC
          LIMIT ? OFFSET ?`
       )
@@ -689,7 +714,7 @@ export const sessionsDb = {
         `SELECT COUNT(*) AS count
          FROM sessions
          WHERE project_path = ?
-           AND isArchived = 0`
+           AND isArchived = 0 AND isStashed = 0`
       )
       .get(normalizedProjectPath) as { count: number } | undefined;
 
@@ -723,7 +748,7 @@ export const sessionsDb = {
     const db = getConnection();
     db.prepare(
       `UPDATE sessions
-       SET isArchived = ?
+       SET isArchived = ?, isStashed = 0
        WHERE session_id = ?`
     ).run(isArchived ? 1 : 0, sessionId);
   },

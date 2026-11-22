@@ -64,15 +64,11 @@ export const Reasoning = React.memo<ReasoningProps>(
     );
 
     // Duration tracking
-    const [duration, setDuration] = React.useState<number | undefined>(durationProp);
+    const [measuredDuration, setDuration] = React.useState<number | undefined>(durationProp);
+    const duration = durationProp ?? measuredDuration;
     const hasEverStreamedRef = React.useRef(isStreaming);
     const [hasAutoClosed, setHasAutoClosed] = React.useState(false);
     const startTimeRef = React.useRef<number | null>(null);
-
-    // Sync external duration prop
-    React.useEffect(() => {
-      if (durationProp !== undefined) setDuration(durationProp);
-    }, [durationProp]);
 
     // Track streaming start/end for duration
     React.useEffect(() => {
@@ -90,6 +86,7 @@ export const Reasoning = React.memo<ReasoningProps>(
     // Auto-open when streaming starts
     React.useEffect(() => {
       if (isStreaming && !isOpen && !isExplicitlyClosed) {
+        // eslint-disable-next-line react/set-state-in-effect -- Coordinate the controllable disclosure with the external streaming lifecycle.
         setIsOpen(true);
       }
     }, [isStreaming, isOpen, setIsOpen, isExplicitlyClosed]);

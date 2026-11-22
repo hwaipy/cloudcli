@@ -51,25 +51,26 @@ const renderTabs = (rowWidth: number, searchMode: SidebarSearchMode) => {
 test('a wide row shows every tab and no overflow menu', () => {
   renderTabs(400, 'projects');
 
-  assert.ok(screen.getByRole('button', { name: 'Projects' }));
-  assert.ok(screen.getByRole('button', { name: 'Conversations' }));
-  assert.ok(screen.getByRole('button', { name: 'Running sessions' }));
-  assert.ok(screen.getByRole('button', { name: 'Archive only' }));
+  assert.ok(screen.getByRole('button', { name: 'Activate' }));
+  assert.ok(screen.getByRole('button', { name: 'Stashed' }));
+  assert.ok(screen.getByRole('button', { name: 'Archived' }));
+  assert.equal(screen.queryByRole('button',{name:'Conversations'}),null);
+  assert.equal(screen.queryByRole('button',{name:'Running sessions'}),null);
   assert.equal(screen.queryByRole('button', { name: 'More' }), null);
 });
 
 test('a narrow row moves the tabs that no longer fit into the dropdown', () => {
   const changes = renderTabs(220, 'projects');
 
-  assert.ok(screen.getByRole('button', { name: 'Projects' }));
-  assert.equal(screen.queryByRole('button', { name: 'Conversations' }), null);
+  assert.ok(screen.getByRole('button', { name: 'Activate' }));
+  assert.ok(screen.getByRole('button', { name: 'Stashed' }));
+  assert.equal(screen.queryByRole('button',{name:'Archived'}),null);
 
   fireEvent.click(screen.getByRole('button', { name: 'More' }));
-  assert.ok(screen.getByRole('menuitem', { name: 'Running sessions' }));
-  assert.ok(screen.getByRole('menuitem', { name: 'Archive only' }));
+  assert.ok(screen.getByRole('menuitem', { name: 'Archived' }));
 
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Conversations' }));
-  assert.deepEqual(changes, ['conversations']);
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Archived' }));
+  assert.deepEqual(changes, ['archived']);
 });
 
 test('the section on screen keeps its place in the row', () => {
@@ -77,8 +78,8 @@ test('the section on screen keeps its place in the row', () => {
 
   // Archive is the last tab and the first to be dropped on width alone, but it
   // is the open section, so the strip has to keep showing it as pressed.
-  const archive = screen.getByRole('button', { name: 'Archive only' });
+  const archive = screen.getByRole('button', { name: 'Archived' });
   assert.equal(archive.getAttribute('aria-pressed'), 'true');
-  assert.equal(screen.queryByRole('button', { name: 'Conversations' }), null);
+  assert.equal(screen.queryByRole('button', { name: 'Stashed' }), null);
   assert.ok(screen.getByRole('button', { name: 'More' }));
 });

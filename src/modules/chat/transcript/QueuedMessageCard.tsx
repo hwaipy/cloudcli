@@ -1,10 +1,10 @@
-import { copyTextToClipboard } from '@/shared/utils';
-import type { DragEvent } from 'react';
 import { ChevronDownIcon, ChevronUpIcon, CornerDownRightIcon, GripVerticalIcon, PaperclipIcon, PencilIcon, Trash2Icon } from 'lucide-react';
+import type { DragEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { useMessageSendAnimation } from '@/modules/chat/context/MessageSendAnimationContext';
+import { copyTextToClipboard } from '@/shared/utils';
 import { useOptionalAuth } from '@/modules/auth';
+import { useMessageSendAnimation } from '@/modules/chat/context/MessageSendAnimationContext';
 import { LongUserMessage } from '@/modules/chat/transcript/LongUserMessage';
 import { AccountAvatar, useAppContextMenu } from '@/shared/ui';
 

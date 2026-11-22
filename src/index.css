@@ -603,6 +603,14 @@
 
 }
 
+/* Fully loaded outlines must use real geometry on desktop too. Native
+   scrollbar dragging cannot track the pointer if content-visibility replaces
+   intrinsic-size estimates while the thumb is being dragged. */
+.chat-messages-pane[data-stable-layout="true"] .chat-message {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}
+
 /* These are global device rules, not class utilities. Keeping universal and
    attribute selectors in @layer utilities makes Tailwind clone their entire
    media blocks for important variants, emitting empty/invalid selectors. */
@@ -1019,4 +1027,10 @@
       background-color: transparent;
     }
   }
+}
+
+/* Keep browser overscroll navigation from taking over the active mobile chat. */
+html:has([data-chat-edge-guard="true"]),
+body:has([data-chat-edge-guard="true"]) {
+  overscroll-behavior-x: none;
 }

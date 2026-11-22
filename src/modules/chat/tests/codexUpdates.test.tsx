@@ -7,7 +7,7 @@ import '@/modules/i18n';
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { foldCodexUpdates } from '@/modules/chat/utils/codexUpdates';
-import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
+import { UiPreferencesProvider } from '@/shared/context/UiPreferencesProvider';
 import type { ChatMessage, NormalizedMessage } from '@/shared/types';
 
 const row = (id: string, codexPhase: NormalizedMessage['codexPhase']): NormalizedMessage => ({

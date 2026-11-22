@@ -1,15 +1,15 @@
-import { useEffect, useRef } from 'react';
-import { Check, Edit2, GitBranch, MoreHorizontal, Trash2, X } from 'lucide-react';
 import type { TFunction } from 'i18next';
+import { Check, X } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 
-import { ActionMenu } from '@/shared/ui';
+import SidebarRowOptions from '@/modules/sidebar/SidebarRowOptions';
+import { useSessionMenuActions } from '@/modules/sidebar/hooks/useSessionMenuActions';
+import type { ActionMenuItem, LLMProvider } from '@/shared/types';
 import { cn } from '@/shared/utils';
-import type { LLMProvider } from '@/shared/types';
-import { useSessionForkingProviders } from '@/shared/hooks/useProviderCapabilities';
-import { useProviderSessionIdCopy } from '@/modules/sidebar/hooks/useProviderSessionIdCopy';
-import { PROVIDER_LABELS } from '@/shared/constants';
 
 type SessionOptionsProps = {
+  /** The row passes its exact contextual actions to the overflow trigger. */
+  items?: ActionMenuItem[];
   sessionId: string;
   sessionName: string;
   provider: LLMProvider;
@@ -45,6 +45,7 @@ type SessionOptionsProps = {
  * genuinely theirs: where the controls sit, and whether deleting is offered.
  */
 export default function SessionOptions({
+  items,
   sessionId,
   sessionName,
   provider,
@@ -63,14 +64,11 @@ export default function SessionOptions({
   t,
 }: SessionOptionsProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const providerLabel = PROVIDER_LABELS[provider];
-  const { copyState, copyLabel, setOptionsOpen, handleCopyAction, isCopyPending, CopyStateIcon } =
-    useProviderSessionIdCopy(sessionId, providerLabel);
-
-  // Read from the backend capability matrix rather than branching on the
-  // provider id here; the request is cached module-side, so every row shares one.
-  const forkableProviders = useSessionForkingProviders();
-  const canFork = Boolean(onFork) && forkableProviders.has(provider) && !isProcessing;
+  const fallbackItems = useSessionMenuActions({
+    sessionId, provider, isProcessing,
+    onRename: projectId === null ? undefined : () => onStartEditingSession(projectId, sessionId, sessionName),
+    onFork, onDelete: canDelete ? () => onDeleteSession(sessionId, sessionName) : undefined,
+  });
 
   // While editing, dismiss only when the click lands outside the rename panel,
   // matching Escape and the cancel button.
@@ -140,57 +138,10 @@ export default function SessionOptions({
           </button>
         </>
       ) : (
-        <ActionMenu
+        <SidebarRowOptions
           label="Session options"
           ariaLabel={`Session options for ${sessionName}`}
-          icon={MoreHorizontal}
-          iconOnly
-          portal
-          variant="ghost"
-          size="icon"
-          onOpenChange={setOptionsOpen}
-          triggerClassName="h-7 w-7 text-muted-foreground opacity-70 hover:bg-muted hover:opacity-100"
-          menuClassName="w-[260px] rounded-xl p-1.5 shadow-xl"
-          header={(
-            <div className="mb-1 border-b border-border px-3 py-2">
-              <p className="truncate text-xs font-medium text-foreground" title={sessionName}>
-                {sessionName}
-              </p>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">{providerLabel} session</p>
-            </div>
-          )}
-          items={[
-            ...(projectId !== null ? [{
-              key: 'rename',
-              label: 'Rename session',
-              icon: Edit2,
-              onSelect: () => onStartEditingSession(projectId, sessionId, sessionName),
-            }] : []),
-            {
-              key: 'copy',
-              label: copyLabel,
-              description: copyState === 'error' ? 'Click to try again.' : undefined,
-              icon: CopyStateIcon,
-              loading: isCopyPending,
-              closeOnSelect: false,
-              onSelect: handleCopyAction,
-            },
-            ...(canFork && onFork ? [{
-              key: 'fork',
-              label: 'Fork session',
-              description: 'Continue from a copy, leaving this one untouched.',
-              icon: GitBranch,
-              onSelect: onFork,
-            }] : []),
-            ...(canDelete && !isProcessing ? [{
-              key: 'delete',
-              label: 'Archive or delete session',
-              icon: Trash2,
-              isDanger: true,
-              showDividerBefore: true,
-              onSelect: () => onDeleteSession(sessionId, sessionName),
-            }] : []),
-          ]}
+          items={items ?? fallbackItems}
         />
       )}
     </div>

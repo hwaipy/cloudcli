@@ -135,7 +135,13 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
     refreshProjectFiles();
   }, [showFileDropdown, projectId, loadProjectFiles]);
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [input, cursorPosition, fileList];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     const textBeforeCursor = input.slice(0, cursorPosition);
     const lastAtIndex = textBeforeCursor.lastIndexOf('@');
 
@@ -165,7 +171,9 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
       .slice(0, 10);
 
     setFilteredFiles(matchingFiles);
-  }, [input, cursorPosition, fileList]);
+
+    })();
+  }
 
   const activeFileMentions = useMemo(() => {
     if (!input || fileMentions.length === 0) {

@@ -1,6 +1,6 @@
 import spawn from 'cross-spawn';
 
-import { requireOwnedProject, requireOwnedSession, requireUserId } from '@/modules/access/index.js';
+import { requireOwnedProject, requireAccessibleSession, requireUserId } from '@/modules/access/index.js';
 import { sessionDraftsDb, sessionsDb, userDb, userPreferencesDb } from '@/modules/database/index.js';
 import { broadcastSessionUpserted } from '@/modules/websocket/index.js';
 
@@ -88,7 +88,7 @@ export const userRoutes = createUserRouter(userService, (req, _res, next) => {
         return;
       }
       if (scope.startsWith('project:')) requireOwnedProject(userId, scope.slice('project:'.length));
-      else requireOwnedSession(userId, scope);
+      else requireAccessibleSession(userId, scope);
     }
     next();
   } catch (error) { next(error); }

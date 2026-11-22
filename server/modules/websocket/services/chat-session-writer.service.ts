@@ -1,3 +1,4 @@
+import { chatMessageSendersDb } from '@/modules/database/index.js';
 import { WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import type {
   LLMProvider,
@@ -110,6 +111,7 @@ export class ChatSessionWriter {
 
     const outbound = this.options.decorateOutboundEvent(message);
     if (outbound) {
+      chatMessageSendersDb.record(outbound);
       this.forward(outbound);
     }
   }

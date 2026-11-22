@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 
 const SIDEBAR_WIDTH_STORAGE_KEY = 'sidebar-width';
 export const SIDEBAR_WIDTH_DEFAULT = 288; // the previous fixed md:w-72
@@ -37,12 +37,9 @@ export function useSidebarWidth(): {
   setWidth: (value: number, persist?: boolean) => void;
   resetWidth: () => void;
 } {
-  const [width, setWidthState] = useState<number>(SIDEBAR_WIDTH_DEFAULT);
+  const [width, setWidthState] = useState<number>(readStoredWidth);
 
-  // Read after mount so server-side rendering and hydration see the same value.
-  useEffect(() => {
-    setWidthState(readStoredWidth());
-  }, []);
+  // This client-only workspace reads its persisted width during initialization.
 
   const setWidth = useCallback((value: number, persist = true) => {
     const next = clampSidebarWidth(value);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
-import { act, renderHook } from '@testing-library/react';
+import { useLayoutEffect, useEffect } from 'react';
+import { act, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { NormalizedMessage, Project, ProjectSession } from '@/shared/types';
@@ -168,13 +169,14 @@ describe('deferred scroll-to-bottom', () => {
     container.writes.length = 0;
 
     act(() => {
+      result.current.handleTranscriptReady();
       vi.advanceTimersByTime(200);
     });
 
     assert.deepEqual(
       container.writes,
       [],
-      `a scroll armed before the user scrolled up must not fire afterwards; got ${JSON.stringify(container.writes)}`,
+      `live growth and an armed timer must respect the reader's position; got ${JSON.stringify(container.writes)}`,
     );
   });
 
@@ -386,4 +388,37 @@ describe('visited session history cache', () => {
     expect(store.refreshLatestFromServer).toHaveBeenCalled();
     expect(result.current.isLoadingSessionMessages).toBe(false);
   });
+});
+
+
+it('holding the native scrollbar cancels automatic scroll writes even while new messages render', async () => {
+  const {useChatSessionState}=await import('@/modules/chat/hooks/useChatSessionState');
+  const messages=new Map([[SESSION_A,[buildMessage(0,'2026-01-01T00:00:00Z')]]]);
+  const store=createStore(messages);const session={id:SESSION_A} as ProjectSession;
+  const container=createContainer(5000,500);const writes=container.writes;
+  let chat!:ReturnType<typeof useChatSessionState>;
+  function Fixture(){
+    const state=useChatSessionState({isActive:true,selectedProject:project,selectedSession:session,ws:null,sendMessage:()=>{},resetStreamingState:()=>{},statusCheckSentAtRef:{current:new Map()},lastSeqRef:{current:new Map()},sessionStore:store as never});
+    useEffect(()=>{chat=state;},[state]);
+    useLayoutEffect(() => {
+      const node = state.scrollContainerRef.current;
+      if(!node)return;
+      Object.defineProperty(node,'scrollHeight',{get:()=>5000,configurable:true});
+      Object.defineProperty(node,'clientHeight',{get:()=>500,configurable:true});
+      Object.defineProperty(node,'offsetWidth',{get:()=>400,configurable:true});
+      Object.defineProperty(node,'clientWidth',{get:()=>384,configurable:true});
+      Object.defineProperty(node,'scrollTop',{get:()=>container.element.scrollTop,set:(value:number)=>{container.element.scrollTop=value;},configurable:true});
+      Object.defineProperty(node,'getBoundingClientRect',{value:()=>({left:0,right:400,top:0,bottom:500,width:400,height:500,x:0,y:0,toJSON:()=>({})}),configurable:true});
+    }, [state]);
+    // eslint-disable-next-line react/refs -- Pass the ref object to React; this does not read ref.current during render.
+    return <div ref={state.scrollContainerRef} data-testid="scroll-drag" />;
+  }
+  const view=render(<Fixture />);const node=view.getByTestId('scroll-drag');writes.length=0;
+  act(()=>node.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true,clientX:395,clientY:100})));
+  messages.set(SESSION_A,[...messages.get(SESSION_A)!,buildMessage(1,'2026-01-01T00:00:01Z')]);
+  act(()=>view.rerender(<Fixture />));
+  act(()=>{chat.scrollToBottom();chat.handleTranscriptReady();vi.advanceTimersByTime(200);});
+  expect(writes).toEqual([]);
+  act(()=>window.dispatchEvent(new MouseEvent('mouseup',{bubbles:true})));
+  view.unmount();
 });

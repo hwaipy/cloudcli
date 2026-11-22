@@ -63,3 +63,10 @@ test('an old complete cannot end a newer run, while an unowned busy refusal stay
   act(() => listener?.({ kind: 'protocol_error', sessionId: 's', code: 'RUN_IN_PROGRESS', clientMessageId: 'unowned', error: 'explicit refusal' }));
   assert.equal(errors.at(-1)?.content, 'explicit refusal');
 });
+
+test('a retained inactive view does not subscribe to workspace realtime events',()=>{
+ const subscribe=vi.fn(()=>vi.fn());
+ const options={isActive:false,enabled:false,subscribe,provider:'codex' as const,selectedSession:{id:'retained'} as ProjectSession,currentSessionId:'retained',setTokenBudget:()=>{},pendingPermissionRequests:[],setPendingPermissionRequests:()=>{},streamTimerRef:{current:null},accumulatedStreamRef:{current:''},lastSeqRef:{current:new Map()},statusCheckSentAtRef:{current:new Map()},requestLatestMessages:async()=>{},sessionStore:{} as SessionStore};
+ const view=renderHook(({enabled})=>useChatRealtimeHandlers({...options,enabled}),{initialProps:{enabled:false}});
+ assert.equal(subscribe.mock.calls.length,0);view.rerender({enabled:true});assert.equal(subscribe.mock.calls.length,1);
+});

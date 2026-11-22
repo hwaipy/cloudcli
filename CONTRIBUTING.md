@@ -10,7 +10,7 @@ Thanks for your interest in contributing to CloudCLI UI! Before you start, pleas
 
 ## Prerequisites
 
-- [Node.js](https://nodejs.org/) 22 or later
+- [Node.js](https://nodejs.org/) 24 (the project version is pinned in `.nvmrc`)
 - [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) installed and configured
 
 ## Getting Started
@@ -61,6 +61,37 @@ claudecodeui/
 - `npm run build` — Create a production build
 - `npm run server` — Start only the backend server
 - `npm run client` — Start only the Vite dev server
+
+## Running checks safely
+
+Use Node 24 for this checkout. With nvm installed, run `nvm install` and
+`nvm use` in the repository before installing dependencies or running checks.
+Native modules such as `better-sqlite3` must be built for the Node major version
+that loads them. Switching to Node 26 without rebuilding produces a
+`NODE_MODULE_VERSION` mismatch; this is an environment failure, not a failed
+application assertion. Do not rebuild native dependencies in a production
+checkout while its backend is running. Use the matching runtime or an isolated
+checkout instead.
+
+Run backend tests against a temporary database, never the production database:
+
+```bash
+NODE_ENV=test DATABASE_PATH="$(mktemp -d)/auth.db" CLOUDCLI_CODEX_TRANSPORT=exec npm test
+NODE_ENV=test NODE_OPTIONS=--no-experimental-webstorage npm run test:client -- --maxWorkers=2
+npm run test:desktop
+npm run typecheck
+npm run lint
+```
+
+Lint treats warnings as failures. Preserve the rule configuration. A necessary
+React lifecycle exception must be scoped to the exact line and explain the
+external subscription, DOM resource, or compatibility limitation it protects;
+do not silence a whole file or defer a state write solely to bypass the rule.
+
+The backend suite conditionally skips Linux-only process checks, Docker SSH
+initialization tests without their dedicated test configuration, and the real
+Codex fork test when its rollout fixture is absent. Skips are reported separately
+from failures; they do not establish that those integration paths passed.
 
 ## Making Changes
 

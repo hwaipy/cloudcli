@@ -1,7 +1,7 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import type { PermissionPanelProps,Question } from '@/shared/types';
+import type { PermissionPanelProps, Question } from '@/shared/types';
 
 /** Stable fallback so the memoized handlers below are not invalidated on every
  *  render by a fresh `[]` literal when a request carries no questions. */
@@ -20,7 +20,7 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
   const questions: Question[] = useMemo(() => Array.isArray(input?.questions)
     ? input.questions.filter((q) => q && typeof q.question === 'string').map((q) => ({ ...q,
       options: Array.isArray(q.options) ? q.options.filter((option) => option && typeof option.label === 'string') : [],
-    })) : NO_QUESTIONS, [input?.questions]);
+    })) : NO_QUESTIONS, [input]);
 
   const [currentStep, setCurrentStep] = useState(0);
   const [selections, setSelections] = useState<Map<number, Set<string>>>(() => new Map());

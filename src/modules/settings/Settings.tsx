@@ -7,7 +7,7 @@ import { useAuth } from '@/modules/auth';
 import { Button } from '@/shared/ui';
 import SettingsSidebar from '@/modules/settings/SettingsSidebar';
 import BackendProviderSettings from '@/modules/settings/tabs/BackendProviderSettings';
-import { BackendApiProvider } from '@/shared/context/BackendApiContext';
+import { BackendApiProvider } from '@/shared/context/BackendApiProvider';
 import AppearanceSettingsTab from '@/modules/settings/tabs/AppearanceSettingsTab';
 import CredentialsSettingsTab from '@/modules/settings/tabs/api-settings/CredentialsSettingsTab';
 import VoiceSettingsTab from '@/modules/settings/tabs/VoiceSettingsTab';

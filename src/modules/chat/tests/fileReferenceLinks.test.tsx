@@ -47,3 +47,31 @@ test('a plain file reference opens with no line', () => {
   clickReference('See [src/foo.ts](src/foo.ts).', 'src/foo.ts');
   assert.deepEqual(openFileInEditor.mock.calls[0], ['src/foo.ts', null]);
 });
+
+test('local Markdown links with spaces and Unicode open the filesystem path, not its encoded URL', () => {
+  const path = '/workspace/审稿 示例/final report.md';
+  clickReference(`[Unicode report](<${path}>)`, 'Unicode report');
+  assert.deepEqual(openFileInEditor.mock.calls[0], [path, null]);
+});
+
+test('encoded local links decode once while retaining a literal percent escape in the filename', () => {
+  clickReference('[Encoded file](</workspace/space%20here/literal%2520.md:18>)', 'Encoded file');
+  assert.deepEqual(openFileInEditor.mock.calls[0], ['/workspace/space here/literal%20.md', 18]);
+});
+
+test('Unicode directory references are decoded before opening the file tree', () => {
+  clickReference('[Unicode folder](</workspace/文件 示例/>)', 'Unicode folder');
+  assert.deepEqual(openDirectory.mock.calls[0], ['/workspace/文件 示例/']);
+});
+
+test('literal fallback paths preserve percent sequences instead of decoding them twice', () => {
+  clickReference('[literal%20.md]()', 'literal%20.md');
+  assert.deepEqual(openFileInEditor.mock.calls[0], ['literal%20.md', null]);
+});
+
+test('external URLs retain normal browser navigation', () => {
+  clickReference('[External report](https://example.com/space%20here/report.md)', 'External report');
+  assert.equal(openFileInEditor.mock.calls.length, 0);
+  assert.equal(openDirectory.mock.calls.length, 0);
+  assert.equal(screen.getByText('External report').getAttribute('href'), 'https://example.com/space%20here/report.md');
+});

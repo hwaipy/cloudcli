@@ -1,41 +1,23 @@
+import { ArrowUpIcon, Loader2, MessageSquareIcon, PaperclipIcon, PencilIcon } from 'lucide-react';
+import type { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, MouseEvent, ReactNode, RefObject, TouchEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  ChangeEvent,
-  ClipboardEvent,
-  FormEvent,
-  KeyboardEvent,
-  MouseEvent,
-  ReactNode,
-  RefObject,
-  TouchEvent,
-} from 'react';
-import { PaperclipIcon, MessageSquareIcon, Loader2, ArrowUpIcon, PencilIcon } from 'lucide-react';
 
-import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
-import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
-import type { BackgroundSendChoice, BackgroundSendPrompt, ScheduledMessage, SlashCommand,PendingPermissionRequest,PermissionMode,ProviderModelOption } from '@/shared/types';
-import {
-  PromptInput,
-  PromptInputHeader,
-  PromptInputBody,
-  PromptInputTextarea,
-  PromptInputFooter,
-  PromptInputTools,
-  PromptInputButton,
-  PromptInputSubmit,
-} from '@/modules/chat/composer/PromptInput';
+import BackgroundSendDialog from '@/modules/chat/composer/BackgroundSendDialog';
 import CommandMenu from '@/modules/chat/composer/CommandMenu';
 import ComposerAttachment from '@/modules/chat/composer/ComposerAttachment';
-import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
-import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequestsBanner';
-import TokenUsageSummary from '@/modules/chat/composer/TokenUsageSummary';
-import BackgroundSendDialog from '@/modules/chat/composer/BackgroundSendDialog';
-import { ScheduledMessageList } from '@/modules/chat/composer/ScheduledMessageList';
-import { ComposerModelMenu } from '@/modules/chat/composer/ComposerModelMenu';
 import { ComposerEffortMenu } from '@/modules/chat/composer/ComposerEffortMenu';
-import ComposerPermissionMenu from '@/modules/chat/composer/ComposerPermissionMenu';
+import { ComposerModelMenu } from '@/modules/chat/composer/ComposerModelMenu';
 import { ComposerOverflowMenu } from '@/modules/chat/composer/ComposerOverflowMenu';
+import ComposerPermissionMenu from '@/modules/chat/composer/ComposerPermissionMenu';
+import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequestsBanner';
+import { PromptInput, PromptInputBody, PromptInputButton, PromptInputFooter, PromptInputHeader, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from '@/modules/chat/composer/PromptInput';
+import { ScheduledMessageList } from '@/modules/chat/composer/ScheduledMessageList';
+import TokenUsageSummary from '@/modules/chat/composer/TokenUsageSummary';
+import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
+import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
+import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
+import type { BackgroundSendChoice, BackgroundSendPrompt, PendingPermissionRequest, PermissionMode, ProviderModelOption, ScheduledMessage, SlashCommand } from '@/shared/types';
 
 type MentionableFile = {
   name: string;
@@ -199,16 +181,21 @@ export default function ChatComposer({
     measure();
     return () => observer.disconnect();
   }, []);
-  const commandMenuPosition = useMemo(() => {
-    if (!isCommandMenuOpen) {
-      return { top: 0, left: 16, bottom: 90 };
-    }
-    const textareaRect = textareaRef.current?.getBoundingClientRect();
-    return {
-      top: textareaRect ? Math.max(16, textareaRect.top - 316) : 0,
-      left: textareaRect ? textareaRect.left : 16,
-      bottom: textareaRect ? window.innerHeight - textareaRect.top + 8 : 90,
+  // Portal coordinates are measured after layout, never by reading DOM refs during render.
+  const [commandMenuPosition, setCommandMenuPosition] = useState({ top: 0, left: 16, bottom: 90 });
+  useEffect(() => {
+    if (!isCommandMenuOpen) return;
+    const measure = () => {
+      const rect = textareaRef.current?.getBoundingClientRect();
+      setCommandMenuPosition({
+        top: rect ? Math.max(16, rect.top - 316) : 0,
+        left: rect ? rect.left : 16,
+        bottom: rect ? window.innerHeight - rect.top + 8 : 90,
+      });
     };
+    const frame = requestAnimationFrame(measure);
+    window.addEventListener('resize', measure);
+    return () => { cancelAnimationFrame(frame); window.removeEventListener('resize', measure); };
   }, [isCommandMenuOpen, textareaRef]);
 
   useEffect(() => {

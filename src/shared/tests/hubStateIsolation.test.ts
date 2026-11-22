@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, expect, test, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
+
 import { api } from '@/shared/api';
 import { getHubRequestBackend, registerHubResourceBackend } from '@/shared/utils';
 import { openConversationSearch } from '@/shared/hubSearch';

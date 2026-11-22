@@ -46,6 +46,7 @@ export default function ProjectCreationWizard({ onClose, onProjectCreated }: Pro
 
   useEffect(() => {
     let cancelled = false;
+    // eslint-disable-next-line react/set-state-in-effect -- Reset pending backend capability discovery before a cancellable request; never reuse another backend capability.
     setIsolationCapability(null);
     if (backendId) void api.projectIsolationCapabilities(backendId).then(async (response) => {
       if (!response.ok) throw new Error('Backend isolation capability check failed');
@@ -59,6 +60,7 @@ export default function ProjectCreationWizard({ onClose, onProjectCreated }: Pro
 
   useEffect(() => {
     let cancelled = false;
+    // eslint-disable-next-line react/set-state-in-effect -- Reset pending backend capability discovery before a cancellable request; never reuse another backend capability.
     setLoadingBackends(true);
     void api.hub.backends().then(async (response) => {
       if (!response.ok) throw new Error(`Backend list request failed (${response.status})`);

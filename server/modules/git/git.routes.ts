@@ -3,7 +3,7 @@ import path from 'path';
 
 import express from 'express';
 
-import type { ProviderRunFunction } from '@/shared/types.js';
+import type { GitProcessRunner, ProviderRunFunction } from '@/shared/types.js';
 import { AppError, getGitErrorDetails } from '@/shared/utils.js';
 
 // cross-spawn: drop-in spawn with Windows .cmd/PATHEXT resolution.
@@ -12,7 +12,8 @@ import { deleteLocalBranch } from './git-branch.service.js';
 import { getBranchDiffForFile, listBranchDiffFiles } from './git-branch-diff.service.js';
 
 type GitRouterDependencies = {
-  fileSystem: typeof import('node:fs/promises');
+  fileSystem: Pick<typeof import('node:fs/promises'), 'access' | 'stat' | 'readFile' | 'rm' | 'unlink'>;
+  runCommand?: GitProcessRunner;
   spawnProcess: typeof import('cross-spawn').default;
   resolveProjectPathById(projectId: string): string | null;
   queryClaude: ProviderRunFunction;
@@ -39,6 +40,7 @@ router.use((request, _response, next) => {
 const COMMIT_DIFF_CHARACTER_LIMIT = 500_000;
 
 function spawnAsync(command, args, options = {}) {
+  if (dependencies.runCommand) return dependencies.runCommand(command, args, options);
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       ...options,

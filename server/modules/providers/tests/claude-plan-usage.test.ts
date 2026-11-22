@@ -10,7 +10,7 @@ const response = () => new Response(JSON.stringify(quota));
 test('Claude quota preserves zero, normalizes windows and exposes no credentials or unrelated upstream fields', async () => {
   let calls = 0;
   const service = createClaudePlanUsageService({ env: {}, readSettings: async () => ({}), readLogin: async () => login(), now: () => 1000,
-    fetch: async (url, options) => { calls++; assert.equal(url, 'https://api.anthropic.com/api/oauth/usage'); assert.equal((options?.headers as Record<string,string>).Authorization, 'Bearer fixture-oauth'); return response(); },
+    fetch: async (url, options) => { calls++; assert.equal(url, 'https://api.anthropic.com/api/oauth/usage'); assert.equal((options?.headers as Record<string,string> | undefined)?.Authorization, 'Bearer fixture-oauth'); return response(); },
   });
   const result = await service.getClaudePlanUsage();
   assert.equal(result.planType, 'max');

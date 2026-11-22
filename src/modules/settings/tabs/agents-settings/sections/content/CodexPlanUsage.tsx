@@ -28,7 +28,7 @@ type PlanUsage = {
 const REFRESH_MS = 60_000;
 
 /** Rendered by BackendPlanUsageTab for one backend’s Codex quota, refreshed while settings is open. */
-export function CodexPlanUsage({ backendId }: { backendId: string }) {
+function CodexPlanUsageContent({ backendId }: { backendId: string }) {
   const { t, i18n } = useTranslation('chat');
   // Retains the last successful quota snapshot while a later refresh is in flight.
   const [usage, setUsage] = useState<PlanUsage | null>(null);
@@ -37,8 +37,6 @@ export function CodexPlanUsage({ backendId }: { backendId: string }) {
 
   useEffect(() => {
     let active = true;
-    setUsage(null);
-    setError(false);
     const refresh = async () => {
       try {
         const response = await api.providers.codexPlanUsage(backendId);
@@ -99,4 +97,9 @@ export function CodexPlanUsage({ backendId }: { backendId: string }) {
       {usage && <div className="mt-2 text-xs text-muted-foreground">{t('usage.checkedAt', { defaultValue: 'Checked' })}: {formatDateTime24(usage.fetchedAt, { timeStyle: 'short' }, i18n.language)}{error ? ` · ${t('usage.refreshFailed', { defaultValue: 'Refresh failed' })}` : ''}</div>}
     </section>
   );
+}
+
+/** BackendPlanUsageTab keeps quota snapshots isolated when changing backend tabs. */
+export function CodexPlanUsage({ backendId }: { backendId: string }) {
+  return <CodexPlanUsageContent key={backendId} backendId={backendId} />;
 }

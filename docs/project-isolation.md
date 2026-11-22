@@ -134,3 +134,24 @@ JSON 顶层按项目 UUID 索引，每条规则包含随机 32 字节十六进�
 仅 SSH CONNECT 可以使用此例外，且必须同时匹配凭据、IP 和端口；HTTP 出口及没有凭据的项目继续禁止内网访问。允许的私有 SSH 目标直接从 Ubuntu 建连，不绕经公网 Clash。目的端 SSH 身份验证仍然必须通过，白名单不会添加目标端 authorized_keys。
 
 2026-11-13 已为 HwaipyMe（`c8498eb9-5fda-48fa-9d90-9d737e9315d3`）配置 `192.168.10.248:2222`，该端口经 Lima 和 Docker 转发到 `me-hwaipy-app:22`。规则变更在每次 CONNECT 时读取，可直接撤销；新增项目凭据需重启独立 `cloudcli-isolation-ssh.service` 以重新配置客户端，聊天后端不需要重启。broker 自有的 `00-cloudcli-ssh-broker.conf` 和脚本兼容仍在运行的旧后端重写其旧 SSH 文件。
+
+## Git UI in strict projects
+
+The Git workspace tab is available when the project directory is a repository.
+For strict projects, the authenticated Git router leases that project's existing
+Rootless container. Git commands, file previews, stat checks and discard/delete
+operations execute inside the container; Docker failure never falls back to host
+Git or host filesystem access. The same namespace, proxy and SSH broker rules as
+the project runtime apply. Git identity uses the account's configured Git name
+and email when present, with repository/container configuration as the fallback.
+Host Claude/Cursor helpers are not invoked for commit-message generation.
+
+External worktrees remain unavailable because their metadata and sibling folders
+can lie outside the mount. The CLI itself must still have permission and remote
+credentials to push; the UI does not import arbitrary host credential helpers.
+
+Run `node scripts/verify-isolated-git.mjs /path/to/staged/dist-server` on a Linux
+backend for disposable real-HTTP and container validation. It creates a separate
+SQLite database, project, fake authentication source, container, state volume and
+local bare remote, and cleans them afterward. It does not send model requests,
+push to public repositories or restart the production backend.

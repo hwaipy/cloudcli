@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+
 import { test } from 'vitest';
+
 import { showCompletionTitleIndicator } from '@/modules/chat/utils/pageTitleNotification';
 
 test('completion cannot change the fixed Electron title', () => {

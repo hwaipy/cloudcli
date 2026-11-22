@@ -51,19 +51,16 @@ export default function BrowserUseSettingsTab() {
     const settingsResponse = await api.browserUse.settings();
     const settingsData = await readApiJson<{ data: { settings: BrowserUseSettings } }>(settingsResponse);
     setSettings(settingsData.data.settings);
-  }, [t]);
+  }, []);
 
   const loadStatus = useCallback(async () => {
     const statusResponse = await api.browserUse.status();
     const statusData = await readApiJson<{ data: BrowserUseStatus }>(statusResponse);
     setStatus(statusData.data);
-  }, [t]);
+  }, []);
 
   useEffect(() => {
-    setError(null);
-    setIsSettingsLoading(true);
-    setIsStatusLoading(true);
-
+    // eslint-disable-next-line react/set-state-in-effect -- Start independent settings/status requests and report their asynchronous outcomes.
     void loadSettings()
       .catch((err) => setError(localizeApiError(err, 'browserUseSettings.loadSettingsFailed', t)))
       .finally(() => setIsSettingsLoading(false));

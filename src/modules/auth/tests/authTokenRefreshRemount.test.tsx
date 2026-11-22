@@ -4,7 +4,8 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
-import { AuthProvider, useAuth } from '@/modules/auth/context/AuthContext';
+import { useAuth } from '@/modules/auth/context/AuthContext';
+import { AuthProvider } from '@/modules/auth/context/AuthProvider';
 import { i18n } from '@/modules/i18n';
 import { storeAuthToken } from '@/shared/authToken';
 
@@ -261,11 +262,23 @@ test('direct installs show onboarding without mounting the workspace first', asy
 });
 
 
-test('Hub onboarding on one backend cannot replace the unified workspace', async () => {
+test('a root-mounted Hub restores the old login and skips backend onboarding', async () => {
+  const hubWindow = window as Window & { __CLOUDCLI_HUB__?: boolean };
+  window.history.replaceState({}, '', '/');
+  hubWindow.__CLOUDCLI_HUB__ = true;
   hasCompletedOnboarding = false;
-  localStorage.setItem('auth-token:hub', makeToken(nowSeconds()));
-  renderApp();
-  await screen.findByText('workspace');
-  assert.equal(screen.queryByText('onboarding'), null);
-  assert.equal(requestedPaths.includes('/api/user/onboarding-status'), false);
+  const now = nowSeconds();
+  const claims = btoa(JSON.stringify({ iss: 'cloudcli-hub', hubUserId: 'member', iat: now, exp: now + 86400 })).replace(/=/g, '');
+  const token = `header.${claims}.signature`;
+  localStorage.setItem('auth-token', token);
+  try {
+    renderApp();
+    await screen.findByText('workspace');
+    assert.equal(screen.queryByText('onboarding'), null);
+    assert.equal(requestedPaths.includes('/api/user/onboarding-status'), false);
+    assert.equal(localStorage.getItem('auth-token:hub'), token);
+    assert.equal(localStorage.getItem('auth-token'), null);
+  } finally {
+    delete hubWindow.__CLOUDCLI_HUB__;
+  }
 });

@@ -44,6 +44,7 @@ export const HUB_USER_MAPPINGS_TABLE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS hub_user_mappings (
     hub_user_id TEXT PRIMARY KEY NOT NULL,
     user_id INTEGER NOT NULL UNIQUE,
+    display_username TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
@@ -104,7 +105,8 @@ CREATE TABLE IF NOT EXISTS projects (
     owner_user_id INTEGER REFERENCES users(id),
     custom_project_name TEXT DEFAULT NULL,
     isStarred BOOLEAN DEFAULT 0,
-    isArchived BOOLEAN DEFAULT 0
+    isArchived BOOLEAN DEFAULT 0,
+    isStashed BOOLEAN NOT NULL DEFAULT 0
 );
 `;
 
@@ -159,6 +161,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- session, and deleting the source does not affect it.
     forked_from_session_id TEXT,
     isArchived BOOLEAN DEFAULT 0,
+    isStashed BOOLEAN NOT NULL DEFAULT 0,
+    sidebar_state_explicit BOOLEAN NOT NULL DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     -- Sidebar order changes only when CloudCLI accepts a user message.
@@ -263,6 +267,20 @@ CREATE TABLE IF NOT EXISTS chat_send_receipts (
 );
 `;
 
+/** Sender attribution is kept independently from expiring send receipts and provider transcripts. */
+export const CHAT_MESSAGE_SENDERS_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS chat_message_senders (
+    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    sender_username TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    sent_at INTEGER NOT NULL,
+    transcript_anchor_id TEXT,
+    PRIMARY KEY (session_id, message_id)
+);
+`;
+
 /**
  * Provider sessions an app session has moved off, and must never move back to.
  *
@@ -340,6 +358,8 @@ ${USER_PREFERENCES_TABLE_SCHEMA_SQL}
 ${SESSION_DRAFTS_TABLE_SCHEMA_SQL}
 
 ${CHAT_SEND_RECEIPTS_TABLE_SCHEMA_SQL}
+
+${CHAT_MESSAGE_SENDERS_TABLE_SCHEMA_SQL}
 
 ${SUPERSEDED_PROVIDER_SESSIONS_TABLE_SCHEMA_SQL}
 `;

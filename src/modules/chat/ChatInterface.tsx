@@ -1,37 +1,28 @@
+import { ArrowDownIcon } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowDownIcon } from 'lucide-react';
 
-import { QuestionAnswerContext } from '@/modules/chat/context/QuestionAnswerContext';
-
-import { useTasksSettings } from '@/modules/task-master';
-import { usePaletteOpsRegister } from '@/modules/command-palette';
-import { useWebSocket } from '@/shared/context/WebSocketContext';
-import PermissionContext from '@/modules/chat/context/PermissionContext';
-import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
-import { TranscriptSessionContext } from '@/modules/chat/context/TranscriptSessionContext';
-import { api, readApiJson } from '@/shared/api';
-import type {
-  ChatMessage,
-  Project,
-  ProjectSession,
-  SessionEstablishedContext,
-  SessionNavigationOptions,
-} from '@/shared/types';
-import { useChatProviderState } from '@/modules/chat/hooks/useChatProviderState';
-import { useScheduledMessages } from '@/modules/chat/composer/useScheduledMessages';
-import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
-import { useChatRealtimeHandlers } from '@/modules/chat/hooks/useChatRealtimeHandlers';
-import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
-import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
-import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
-import {
-  useProcessingSessions,
-  useSessionProtectionActions,
-} from '@/shared/context/SessionProtectionContext';
-import ChatMessagesPane from '@/modules/chat/transcript/ChatMessagesPane';
+import { DeferredSessionView } from '@/modules/chat/transcript/DeferredSessionView';
 import ChatComposer from '@/modules/chat/composer/ChatComposer';
+import { useScheduledMessages } from '@/modules/chat/composer/useScheduledMessages';
+import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
+import PermissionContext from '@/modules/chat/context/PermissionContext';
+import { QuestionAnswerContext } from '@/modules/chat/context/QuestionAnswerContext';
+import { TranscriptSessionContext } from '@/modules/chat/context/TranscriptSessionContext';
+import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
+import { useChatProviderState } from '@/modules/chat/hooks/useChatProviderState';
+import { useChatRealtimeHandlers } from '@/modules/chat/hooks/useChatRealtimeHandlers';
+import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
+import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
 import CommandResultModal from '@/modules/chat/modals/CommandResultModal';
+import ChatMessagesPane from '@/modules/chat/transcript/ChatMessagesPane';
+import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
+import { usePaletteOpsRegister } from '@/modules/command-palette';
+import { useTasksSettings } from '@/modules/task-master';
+import { api, readApiJson } from '@/shared/api';
+import { useProcessingSessions, useSessionProtectionActions } from '@/shared/context/SessionProtectionContext';
+import { useWebSocket } from '@/shared/context/WebSocketContext';
+import type { ChatMessage, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions } from '@/shared/types';
 
 type ChatInterfaceProps = {
   /** Workspace-owned history survives keyed chat/composer remounts. */
@@ -39,6 +30,8 @@ type ChatInterfaceProps = {
   /** Invalidates React.memo when the workspace-owned cache is updated. */
   historyRevision?: number;
   isActive: boolean;
+  /** Exactly one mounted chat owns the workspace-wide realtime listener. */
+  ownsRealtime?: boolean;
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
   ws: WebSocket | null;
@@ -65,6 +58,7 @@ type ChatInterfaceProps = {
 function ChatInterface({
   historyStore,
   isActive,
+  ownsRealtime = true,
   selectedProject,
   selectedSession,
   ws,
@@ -136,6 +130,7 @@ function ChatInterface({
     supportsMessageEditing,
     supportsSessionForking,
   } = useChatProviderState({
+    isActive,
     selectedSession,
     selectedProject,
   });
@@ -161,6 +156,8 @@ function ChatInterface({
     isLoadingSessionMessages,
     sessionHistoryStatus,
     sessionHistoryErrorCode,
+    sessionHistoryProgress,
+    hasFullHistoryOutline,
     isLoadingMoreMessages,
     hasMoreMessages,
     totalMessages,
@@ -182,6 +179,7 @@ function ChatInterface({
     scrollContainerRef,
     scrollToBottom,
     scrollToBottomAndReset,
+    handleTranscriptReady,
     handleScrollIntent,
     requestLatestMessages,
   } = useChatSessionState({
@@ -327,6 +325,7 @@ function ChatInterface({
   }, [isActive, requestLatestMessages, selectedProject, selectedSession, sendMessage]);
 
   useChatRealtimeHandlers({
+    enabled: ownsRealtime,
     isActive,
     subscribe,
     provider,
@@ -367,7 +366,7 @@ function ChatInterface({
     });
   }, [setInput, textareaRef]);
 
-  usePaletteOpsRegister({ insertComposerText });
+  usePaletteOpsRegister({ insertComposerText: isActive ? insertComposerText : undefined });
 
   useEffect(() => {
     return () => {
@@ -411,7 +410,7 @@ function ChatInterface({
   }), [selectedProject?.projectId]);
 
   // Lets a workflow card fetch its agents' timelines for this session.
-  const transcriptSessionValue = useMemo(() => ({ sessionId: currentSessionId }), [currentSessionId]);
+  const transcriptSessionValue = useMemo(() => ({ sessionId: currentSessionId, searchTimestamp: typeof selectedSession?.__searchTargetTimestamp === 'string' ? selectedSession.__searchTargetTimestamp : undefined, reloadHistory: async () => { if(currentSessionId) await sessionStore.refreshLatestFromServer(currentSessionId); } }), [currentSessionId, selectedSession?.__searchTargetTimestamp, sessionStore]);
 
   // A composer pick becomes the default for new chats and, when a session is
   // open, is recorded against that session so reopening it restores this model.
@@ -421,7 +420,7 @@ function ChatInterface({
     } catch (error) {
       console.error('Error changing the active session model:', error);
     }
-  }, [currentSessionId, provider, selectProviderModel, selectedSession?.id]);
+  }, [currentSessionId, provider, selectProviderModel, selectedSession]);
 
   const handleSelectComposerEffort = useCallback(async (effort: string) => {
     try {
@@ -429,7 +428,7 @@ function ChatInterface({
     } catch (error) {
       console.error('Error changing the active session reasoning effort:', error);
     }
-  }, [currentSessionId, provider, selectProviderEffort, selectedSession?.id]);
+  }, [currentSessionId, provider, selectProviderEffort, selectedSession]);
 
   // A permission prompt takes precedence over the transcript's work status.
   const hasActivityIndicator = Boolean(sessionActivity && pendingPermissionRequests.length === 0);
@@ -466,6 +465,7 @@ function ChatInterface({
         <MarkdownWorkspaceContext.Provider value={markdownWorkspaceValue}>
           <TranscriptSessionContext.Provider value={transcriptSessionValue}>
             <ChatMessagesPane
+              onTranscriptReady={handleTranscriptReady}
               scrollContainerRef={scrollContainerRef}
               // Not redundant with the `scroll` listener. A first page is 100 rows,
               // tool results fold into their calls, and the "load earlier" link is
@@ -477,8 +477,10 @@ function ChatInterface({
               isLoadingSessionMessages={isLoadingSessionMessages}
               sessionHistoryStatus={sessionHistoryStatus}
               sessionHistoryErrorCode={sessionHistoryErrorCode}
+              historyProgress={sessionHistoryProgress}
+              stableLayout={hasFullHistoryOutline}
               onRetrySessionHistory={retrySessionHistory}
-              activity={hasActivityIndicator ? sessionActivity : null}
+              activity={isActive && hasActivityIndicator ? sessionActivity : null}
               chatMessages={chatMessages}
               selectedSession={selectedSession}
               currentSessionId={currentSessionId}
@@ -628,4 +630,14 @@ function ChatInterface({
   );
 }
 
-export default React.memo(ChatInterface);
+const MemoChatInterface = React.memo(ChatInterface);
+
+/** Workspace keeps the old chat mounted until the next session is ready to commit. */
+function ResponsiveChatInterface(props: ChatInterfaceProps) {
+  const scope = `${props.selectedProject?.projectId ?? ''}:${props.selectedSession?.id ?? ''}:${props.newSessionTrigger ?? 0}`;
+  return <DeferredSessionView viewKey={scope}>
+    <MemoChatInterface {...props} key={`${props.selectedProject?.projectId ?? ''}:new-${props.newSessionTrigger ?? 0}`} />
+  </DeferredSessionView>;
+}
+
+export default React.memo(ResponsiveChatInterface);

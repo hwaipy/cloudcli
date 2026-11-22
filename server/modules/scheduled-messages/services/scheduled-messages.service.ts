@@ -1,3 +1,4 @@
+import { sessionOwnerScope } from '@/modules/access/index.js';
 import { scheduledMessagesDb, sessionsDb } from '@/modules/database/index.js';
 import type { ScheduledMessageRow } from '@/modules/database/index.js';
 import { WS_OPEN_STATE, connectedClients, clientUserIds } from '@/modules/websocket/index.js';
@@ -57,9 +58,12 @@ export function announceScheduledMessagesChanged(sessionId: string): void {
   });
 
   connectedClients.forEach((client) => {
-    if (client.readyState !== WS_OPEN_STATE || clientUserIds.get(client) !== ownerUserId) {
+    const userId = clientUserIds.get(client);
+    if (client.readyState !== WS_OPEN_STATE || userId === undefined) {
       return;
     }
+    const ownerScope = sessionOwnerScope(userId);
+    if (ownerScope !== undefined && ownerScope !== ownerUserId) return;
     try {
       client.send(frame);
     } catch (error) {

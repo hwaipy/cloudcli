@@ -1,10 +1,18 @@
-import { extractClaudeTaggedContent as extractTaggedContent, parseClaudeLocalCommand as parseLocalCommandPayload, formatClaudeLocalCommand as buildLocalCommandDisplayText } from '@/shared/index.js';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
 
+import { formatClaudeLocalCommand as buildLocalCommandDisplayText,extractClaudeTaggedContent as extractTaggedContent,parseClaudeLocalCommand as parseLocalCommandPayload } from '@/shared/index.js';
+import { sessionsDb } from '@/modules/database/index.js';
+import { getClaudeSDKSessionStartTime } from '@/modules/providers/list/claude/claude-runtime.provider.js';
+import {
+  getReportedClaudeContextWindow,
+  summarizeClaudeTokenUsage,
+} from '@/modules/providers/services/provider-token-usage.service.js';
+import { parseFilesInputTag } from '@/shared/image-attachments.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
+import { prepareTranscriptMessages,truncateNestedOutput } from '@/shared/message-unification.js';
 import type {
   AnyRecord,
   CompactionInfo,
@@ -19,8 +27,6 @@ import type {
   WorkflowAgentProgress,
   WorkflowInfo,
 } from '@/shared/types.js';
-import { parseFilesInputTag } from '@/shared/image-attachments.js';
-import { prepareTranscriptMessages, truncateNestedOutput } from '@/shared/message-unification.js';
 import {
   createNormalizedMessage,
   generateMessageId,
@@ -31,12 +37,6 @@ import {
   stripAnsiSequences,
   truncateSubagentActivity,
 } from '@/shared/utils.js';
-import { sessionsDb } from '@/modules/database/index.js';
-import { getClaudeSDKSessionStartTime } from '@/modules/providers/list/claude/claude-runtime.provider.js';
-import {
-  getReportedClaudeContextWindow,
-  summarizeClaudeTokenUsage,
-} from '@/modules/providers/services/provider-token-usage.service.js';
 
 const PROVIDER = 'claude';
 

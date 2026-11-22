@@ -1,20 +1,20 @@
-import { memo, useEffect, useState } from 'react';
-import type { KeyboardEvent } from 'react';
-import { Check, CheckSquare, Edit2, Loader2, MoreHorizontal, Square, Trash2, X } from 'lucide-react';
 import type { TFunction } from 'i18next';
+import { CheckSquare, Loader2, Square } from 'lucide-react';
+import type { KeyboardEvent } from 'react';
+import { memo, useEffect, useState } from 'react';
 
-import { useSessionForkingProviders } from '@/shared/hooks/useProviderCapabilities';
-import { useSessionNeedsInput } from '@/shared/context/SessionInputStatus';
-
-import { Dialog, DialogContent, DialogTitle, Tooltip, buttonVariants, useAppContextMenu } from '@/shared/ui';
-import { cn, copyTextToClipboard, getSessionPageUrl } from '@/shared/utils';
 import { useOptionalAuth } from '@/modules/auth';
-import type { LLMProvider, Project, ProjectSession, SessionWithProvider } from '@/shared/types';
-import { PROVIDER_LABELS } from '@/shared/constants';
-import { createSessionViewModel, formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import { useCompactSidebar } from '@/modules/sidebar/hooks/useCompactSidebar';
-import { useProviderSessionIdCopy } from '@/modules/sidebar/hooks/useProviderSessionIdCopy';
+import { useSessionMenuActions } from '@/modules/sidebar/hooks/useSessionMenuActions';
+import SessionNameEditor from '@/modules/sidebar/SessionNameEditor';
 import SessionOptions from '@/modules/sidebar/SessionOptions';
+import SidebarRowOptions from '@/modules/sidebar/SidebarRowOptions';
+import { createSessionViewModel, formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
+import { PROVIDER_LABELS } from '@/shared/constants';
+import { useSessionNeedsInput } from '@/shared/context/SessionInputStatus';
+import type { LLMProvider, Project, ProjectSession, SessionWithProvider } from '@/shared/types';
+import { Tooltip, buttonVariants, useAppContextMenu } from '@/shared/ui';
+import { cn } from '@/shared/utils';
 
 type SidebarSessionItemProps = {
   project: Project;
@@ -79,7 +79,6 @@ function SidebarSessionItem({
   t,
 }: SidebarSessionItemProps) {
   const openContextMenu = useAppContextMenu();
-  const forkableProviders = useSessionForkingProviders();
   const needsInput = useSessionNeedsInput(session.id);
   const isCompact = useCompactSidebar();
   const sessionView = createSessionViewModel(session, currentTime, t);
@@ -96,11 +95,13 @@ function SidebarSessionItem({
   const seenTimestamp = seenActivity.key === seenStorageKey
     ? seenActivity.timestamp
     : readSeenActivity(seenStorageKey);
+  if (isSelected && !isProcessing && !hasBackgroundWork && sessionView.sessionTime && seenTimestamp !== sessionView.sessionTime) {
+    setSeenActivity({ key: seenStorageKey, timestamp: sessionView.sessionTime });
+  }
   useEffect(() => {
     // A response that finishes while this session is open has already been
     // viewed; one finishing after the user leaves should light the dot.
-    if (!isSelected || isProcessing || hasBackgroundWork || !sessionView.sessionTime || seenTimestamp === sessionView.sessionTime) return;
-    setSeenActivity({ key: seenStorageKey, timestamp: sessionView.sessionTime });
+    if (!isSelected || isProcessing || hasBackgroundWork || !sessionView.sessionTime) return;
     if (seenStorageKey) {
       try {
         localStorage.setItem(seenStorageKey, sessionView.sessionTime);
@@ -108,7 +109,6 @@ function SidebarSessionItem({
     }
   }, [hasBackgroundWork, isProcessing, isSelected, seenStorageKey, seenTimestamp, sessionView.sessionTime]);
   const compactSessionAge = formatCompactAge(sessionView.sessionTime, currentTime);
-  const [isMobileOptionsOpen, setIsMobileOptionsOpen] = useState(false);
   // Background work takes the recent-activity dot's place: the session is
   // still doing something, which says more than that it was touched lately.
   const showBackgroundIndicator = hasBackgroundWork;
@@ -119,14 +119,6 @@ function SidebarSessionItem({
     : t('tooltips.activeSessionIndicator');
   const providerLabel = PROVIDER_LABELS[session.__provider];
 
-  // The desktop controls live in SessionOptions, which owns the rename panel and
-  // its outside-click dismissal. The mobile rename sits inside the bottom sheet,
-  // which owns its own.
-  const { copyState, copyLabel, setOptionsOpen, handleCopyAction, isCopyPending, CopyStateIcon } =
-    useProviderSessionIdCopy(session.id, providerLabel);
-
-  // Sessions are owned by a project identified by `projectId` (DB primary key)
-  // after the projectName → projectId migration.
   const selectMobileSession = () => {
     onProjectSelect(project);
     onSessionSelect(session, project.projectId);
@@ -167,33 +159,24 @@ function SidebarSessionItem({
     />
   ) : null;
 
-  const setMobileOptionsOpen = (open: boolean) => {
-    setIsMobileOptionsOpen(open);
-    setOptionsOpen(open);
-    if (!open && isEditing) {
-      onCancelEditingSession();
-    }
-  };
-
   const startMobileRename = () => {
     onStartEditingSession(project.projectId, session.id, sessionView.sessionName);
   };
 
-  const saveMobileRename = () => {
-    saveEditedSession();
-    setMobileOptionsOpen(false);
-  };
+  const menuItems = useSessionMenuActions({
+    sessionId: session.id, provider: session.__provider, isProcessing,
+    onRename: startMobileRename,
+    onFork: onForkSession ? () => onForkSession(session) : undefined,
+    onDelete: requestDeleteSession,
+  });
+
+  const DesktopRow = isEditing ? 'div' : 'a';
 
   return (
-    <div className="group relative" onContextMenu={(event) => openContextMenu(event, [
-      { key: 'open', label: '打开会话', onSelect: () => onSessionSelect(session, project.projectId) },
-      { key: 'rename', label: '重命名会话', onSelect: startMobileRename },
-      { key: 'copy-name', label: '复制会话名称', onSelect: async () => { if (!await copyTextToClipboard(sessionView.sessionName)) throw new Error('复制失败'); } },
-      { key: 'copy-id', label: copyLabel, disabled: isCopyPending, onSelect: handleCopyAction },
-      { key: 'copy-link', label: '复制会话链接', onSelect: async () => { if (!await copyTextToClipboard(getSessionPageUrl(session.id))) throw new Error('复制失败'); } },
-      ...(onForkSession && forkableProviders.has(session.__provider) ? [{ key: 'fork', label: '分叉会话', disabled: isProcessing, onSelect: () => onForkSession(session) }] : []),
-      { key: 'delete', label: '归档或删除会话…', disabled: isProcessing, isDanger: true, showDividerBefore: true, onSelect: requestDeleteSession },
-    ])}>
+    <div className="group relative" onContextMenu={(event) => {
+      if (isSelecting || (event.target instanceof Element && event.target.closest('input,textarea,[contenteditable="true"]'))) return;
+      openContextMenu(event, menuItems, { includeGeneric: false });
+    }}>
       {(showBackgroundIndicator || showRecentIndicator) && (
         <div className="absolute left-0 top-1/2 flex h-2 w-2 -translate-x-1 -translate-y-1/2 items-center justify-center leading-none">
           <Tooltip content={indicatorLabel} position="right">
@@ -223,19 +206,21 @@ function SidebarSessionItem({
             isSelected && 'bg-accent/80',
             isChecked && 'bg-primary/10',
           )}
-          onClick={isSelecting ? (isSelectable ? toggleSelected : undefined) : selectMobileSession}
+          onClick={isEditing ? undefined : isSelecting ? (isSelectable ? toggleSelected : undefined) : selectMobileSession}
           onKeyDown={isSelecting ? handleSelectionKeyDown : undefined}
         >
           <div className="flex w-full min-w-0 items-center gap-2">
             {selectionIcon}
 
             <div className="flex min-w-0 flex-1 items-center gap-2">
-                <div
-                  className="min-w-0 flex-1 truncate text-sm font-normal text-foreground"
-                  title={sessionView.sessionName}
-                >
-                  {sessionView.sessionName}
-                </div>
+                {isEditing ? (
+                  <SessionNameEditor value={renameDraft} onChange={onRenameDraftChange}
+                    onSave={saveEditedSession} onCancel={onCancelEditingSession} />
+                ) : (
+                  <div className="min-w-0 flex-1 truncate text-sm font-normal text-foreground" title={sessionView.sessionName}>
+                    {sessionView.sessionName}
+                  </div>
+                )}
                 {needsInput ? <span role="status" className="ml-auto shrink-0 text-[11px] font-medium text-amber-600 dark:text-amber-400">Need input</span> : isProcessing ? (
                   <span className="ml-auto flex-shrink-0">
                     <Tooltip content={t('tooltips.processingSessionIndicator', 'Processing session')} position="top">
@@ -249,156 +234,23 @@ function SidebarSessionItem({
                 )}
             </div>
 
-            {!isSelecting && (
-              <button
-                type="button"
-                aria-label={`Session options for ${sessionView.sessionName}`}
-                aria-haspopup="dialog"
-                aria-expanded={isMobileOptionsOpen}
-                className="ml-1 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted active:scale-95"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setMobileOptionsOpen(true);
-                }}
-              >
-                <MoreHorizontal className="h-4 w-4" />
-              </button>
+            {!isSelecting && !isEditing && (
+              <SidebarRowOptions
+                label="Session options"
+                ariaLabel={`Session options for ${sessionView.sessionName}`}
+                items={menuItems}
+                sheet={{ name: sessionView.sessionName, description: `${providerLabel} session`, groupLabel: '会话操作' }}
+              />
             )}
           </div>
         </div>
-
-        <Dialog open={isMobileOptionsOpen} onOpenChange={setMobileOptionsOpen}>
-          <DialogContent
-            aria-describedby="mobile-session-options-description"
-            animationClassName="animate-bottom-sheet-content-show motion-reduce:animate-none"
-            className="bottom-0 left-0 top-auto max-w-none translate-x-0 translate-y-0 rounded-b-none rounded-t-2xl border-x-0 border-b-0 px-4 pb-safe-area-inset-bottom pt-3"
-          >
-            <DialogTitle>Session options</DialogTitle>
-            <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-muted-foreground/30" aria-hidden="true" />
-
-            <div className="mb-4 flex items-center gap-3 px-1">
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-foreground" title={sessionView.sessionName}>
-                  {sessionView.sessionName}
-                </p>
-                <p id="mobile-session-options-description" className="text-xs text-muted-foreground">
-                  {providerLabel} session
-                </p>
-              </div>
-            </div>
-
-            {isEditing ? (
-              <div className="mb-3 space-y-2">
-                <label htmlFor={`mobile-session-rename-${session.id}`} className="block px-1 text-xs font-medium text-muted-foreground">
-                  Session name
-                </label>
-                <input
-                  id={`mobile-session-rename-${session.id}`}
-                  type="text"
-                  value={renameDraft}
-                  onChange={(event) => onRenameDraftChange(event.target.value)}
-                  onKeyDown={(event) => {
-                    event.stopPropagation();
-                    if (event.key === 'Enter') {
-                      saveMobileRename();
-                    }
-                  }}
-                  className="w-full rounded-xl border-2 border-primary/40 bg-background px-3 py-3 text-foreground shadow-sm focus:border-primary focus:outline-none"
-                  autoFocus
-                  autoComplete="off"
-                  // 16px keeps iOS Safari from zooming the viewport on focus.
-                  style={{ fontSize: '16px' }}
-                />
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={saveMobileRename}
-                    className="flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-medium text-primary-foreground transition-transform active:scale-95"
-                  >
-                    <Check className="h-5 w-5 flex-shrink-0" />
-                    Save
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onCancelEditingSession}
-                    className="flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl border border-border bg-muted/35 px-4 py-3 text-sm font-medium text-foreground transition-colors active:bg-muted"
-                  >
-                    <X className="h-5 w-5 flex-shrink-0" />
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={startMobileRename}
-                  className="flex min-h-12 w-full items-center gap-3 rounded-xl border border-border bg-muted/35 px-4 py-3 text-left text-foreground transition-colors active:bg-muted"
-                >
-                  <Edit2 className="h-5 w-5 flex-shrink-0" />
-                  <span className="text-sm font-medium">Rename session</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleCopyAction}
-                  disabled={isCopyPending}
-                  className={cn(
-                    'flex min-h-12 w-full items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors',
-                    copyState === 'copied'
-                      ? 'border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-300'
-                      : copyState === 'error'
-                        ? 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
-                        : 'border-border bg-muted/35 text-foreground active:bg-muted',
-                  )}
-                >
-                  {isCopyPending ? (
-                    <Loader2 className="h-5 w-5 flex-shrink-0 animate-spin" />
-                  ) : (
-                    <CopyStateIcon className="h-5 w-5 flex-shrink-0" />
-                  )}
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-medium">{copyLabel}</span>
-                    {copyState === 'error' && (
-                      <span className="mt-0.5 block text-xs">Tap to try again.</span>
-                    )}
-                  </span>
-                </button>
-
-                {!isProcessing && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileOptionsOpen(false);
-                      requestDeleteSession();
-                    }}
-                    className="flex min-h-12 w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-red-600 transition-colors active:bg-red-500/10 dark:text-red-400"
-                  >
-                    <Trash2 className="h-5 w-5 flex-shrink-0" />
-                    <span className="text-sm font-medium">Archive or delete session</span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            {!isEditing && (
-              <button
-                type="button"
-                onClick={() => setMobileOptionsOpen(false)}
-                className="mb-3 mt-2 min-h-11 w-full rounded-xl text-sm font-medium text-muted-foreground transition-colors active:bg-muted"
-              >
-                Cancel
-              </button>
-            )}
-          </DialogContent>
-        </Dialog>
       </div>
       )}
 
       {!isCompact && (
       <div>
-        <a
-          href={`/session/${session.id}`}
+        <DesktopRow
+          href={isEditing ? undefined : `/session/${session.id}`}
           role={isSelecting ? 'checkbox' : undefined}
           aria-checked={isSelecting ? isChecked : undefined}
           aria-disabled={isSelecting && !isSelectable ? true : undefined}
@@ -409,10 +261,11 @@ function SidebarSessionItem({
             isSelected ? 'bg-accent/80' : 'hover:bg-accent/60',
             isChecked && 'bg-primary/10',
           )}
-          // Left-click keeps in-app navigation; Ctrl/Cmd/middle-click and the
-          // native right-click menu use the href to open a new tab/window.
-          // While selecting, every click ticks the row instead.
+          // Left-click keeps in-app navigation; Ctrl/Cmd-click and
+          // middle-click use the href to open another tab/window; the context
+          // menu shares SessionOptions actions. Selection mode ticks the row instead.
           onClick={(event) => {
+            if (isEditing) return;
             if (isSelecting) {
               event.preventDefault();
               if (isSelectable) {
@@ -429,12 +282,14 @@ function SidebarSessionItem({
           <div className="flex w-full min-w-0 items-center gap-2">
             {selectionIcon}
             <div className="flex min-w-0 flex-1 items-center gap-2">
-                <div
-                  className="min-w-0 flex-1 truncate text-sm font-normal text-foreground"
-                  title={sessionView.sessionName}
-                >
-                  {sessionView.sessionName}
-                </div>
+                {isEditing ? (
+                  <SessionNameEditor value={renameDraft} onChange={onRenameDraftChange}
+                    onSave={saveEditedSession} onCancel={onCancelEditingSession} />
+                ) : (
+                  <div className="min-w-0 flex-1 truncate text-sm font-normal text-foreground" title={sessionView.sessionName}>
+                    {sessionView.sessionName}
+                  </div>
+                )}
                 {needsInput ? <span role="status" className="ml-auto shrink-0 text-[11px] font-medium text-amber-600 dark:text-amber-400">Need input</span> : isProcessing ? (
                   <span
                     className={cn(
@@ -460,10 +315,11 @@ function SidebarSessionItem({
                 )}
             </div>
           </div>
-        </a>
+        </DesktopRow>
 
-        {!isSelecting && (
+        {!isSelecting && !isEditing && (
           <SessionOptions
+            items={menuItems}
             className="absolute right-2 top-1/2 -translate-y-1/2 transform transition-all duration-200"
             sessionId={session.id}
             sessionName={sessionView.sessionName}

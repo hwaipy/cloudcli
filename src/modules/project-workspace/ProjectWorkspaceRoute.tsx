@@ -2,11 +2,9 @@ import { memo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 
 import { PaletteOpsProvider } from '@/modules/command-palette';
-import { ProjectsStateProvider } from '@/modules/project-workspace/context/ProjectsStateContext';
-import {
-  SessionProtectionProvider,
-  useSessionProtectionActions,
-} from '@/shared/context/SessionProtectionContext';
+import { ProjectsStateProvider } from '@/modules/project-workspace/context/ProjectsStateProvider';
+import { useSessionProtectionActions } from '@/shared/context/SessionProtectionContext';
+import { SessionProtectionProvider } from '@/shared/context/SessionProtectionProvider';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
 import { useVisualViewportKeyboardOffset } from '@/modules/project-workspace/hooks/useVisualViewportKeyboardOffset';

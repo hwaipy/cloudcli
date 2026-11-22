@@ -38,15 +38,19 @@ export function TranscriptExportDocument({
   // the on-screen toggle is about noise in a live conversation.
   const grouped = groupConsecutiveTools(messages, true);
   let previousMessage: ChatMessage | null = null;
+  const rows = [];
+  for (const item of grouped) {
+    rows.push({ item, previousMessage });
+    previousMessage = isToolGroupItem(item) ? item.messages.at(-1) ?? previousMessage : item;
+  }
 
   return (
     <I18nextProvider i18n={i18n}>
       <TranscriptRenderContext.Provider value={{ isExporting: true }}>
         <div className="chat-export-transcript">
-          {grouped.map((item, index) => {
+          {rows.map(({ item, previousMessage }, index) => {
             if (isToolGroupItem(item)) {
               const groupPreviousMessage = previousMessage;
-              previousMessage = item.messages[item.messages.length - 1] || previousMessage;
 
               return (
                 <ToolGroupContainer
@@ -64,7 +68,6 @@ export function TranscriptExportDocument({
             }
 
             const messagePreviousMessage = previousMessage;
-            previousMessage = item;
 
             return (
               <MessageComponent

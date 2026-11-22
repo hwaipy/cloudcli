@@ -1,12 +1,7 @@
 import { useCallback, useState } from 'react';
 
 import { useBackendApi } from '@/shared/context/BackendApiContext';
-import type {
-  LLMProvider,
-  ProviderAuthStatus,
-  ProviderAuthStatusMap,
-  ProviderAuthSubscriptionOverride,
-} from '@/shared/types';
+import type { LLMProvider, ProviderAuthStatus, ProviderAuthStatusMap, ProviderAuthSubscriptionOverride } from '@/shared/types';
 
 const CLI_PROVIDERS: LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode'];
 
@@ -122,7 +117,7 @@ export function useProviderAuthStatus(
       setProviderStatus(provider, status);
       return status;
     }
-  }, [setProviderLoading, setProviderStatus]);
+  }, [setProviderLoading, setProviderStatus, api.providers]);
 
   const refreshProviderAuthStatuses = useCallback(async (providers: LLMProvider[] = CLI_PROVIDERS) => {
     await Promise.all(providers.map((provider) => checkProviderAuthStatus(provider)));

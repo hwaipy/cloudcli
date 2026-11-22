@@ -6,6 +6,7 @@ import type { GitPanelView } from '@/shared/types';
 type GitViewTabsProps = {
   activeView: GitPanelView;
   isHidden: boolean;
+  allowWorktrees?: boolean;
   changeCount: number;
   onChange: (view: GitPanelView) => void;
 };
@@ -19,7 +20,7 @@ const TABS: { id: GitPanelView; labelKey: string; Icon: typeof FileText }[] = [
 ];
 
 /** Rendered by GitPanel to switch between its changes, compare, commits, branches and worktrees views. */
-export default function GitViewTabs({ activeView, isHidden, changeCount, onChange }: GitViewTabsProps) {
+export default function GitViewTabs({ activeView, isHidden, changeCount, onChange, allowWorktrees = true }: GitViewTabsProps) {
   const { t } = useTranslation();
   return (
     <div
@@ -32,7 +33,7 @@ export default function GitViewTabs({ activeView, isHidden, changeCount, onChang
         role="tablist"
         aria-label={t('git:tabs.ariaLabel')}
       >
-        {TABS.map(({ id, labelKey, Icon }) => (
+        {TABS.filter(tab => allowWorktrees || tab.id !== 'worktrees').map(({ id, labelKey, Icon }) => (
           <button
             key={id}
             type="button"

@@ -1,17 +1,11 @@
-import { useBackendApi } from '@/shared/context/BackendApiContext';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { useBackendApi } from '@/shared/context/BackendApiContext';
+import { createMcpPayloadFromForm, getErrorMessage, getProjectPath, isMcpScope, isMcpTransport } from '@/modules/mcp/utils/mcpFormatting';
 import type { api } from '@/shared/api';
 import { MCP_GLOBAL_SUPPORTED_TRANSPORTS, MCP_PROVIDER_NAMES, MCP_SUPPORTED_SCOPES } from '@/shared/constants';
 import type { McpFormState, McpProject, McpProvider, McpScope, McpTransport, ProviderMcpServer, UpsertProviderMcpServerPayload } from '@/shared/types';
-import {
-  createMcpPayloadFromForm,
-  getErrorMessage,
-  getProjectPath,
-  isMcpScope,
-  isMcpTransport,
-} from '@/modules/mcp/utils/mcpFormatting';
 
 type GlobalMcpServerResult = {
   provider: McpProvider;
@@ -419,7 +413,7 @@ export function useMcpServers({ selectedProvider, currentProjects }: UseMcpServe
     setServers(finalServers);
     setLoadError(firstError);
     setIsLoadingProjectScopes(false);
-  }, [cacheKey, projectTargets, selectedProvider]);
+  }, [cacheKey, projectTargets, selectedProvider, client]);
 
   const openForm = useCallback((server?: ProviderMcpServer) => {
     setServerForm({ scope: 'provider', editingServer: server || null });
@@ -451,7 +445,7 @@ export function useMcpServers({ selectedProvider, currentProjects }: UseMcpServe
       setSaveStatus('success');
       closeForm();
     },
-    [cacheKey, closeForm, refreshServers, selectedProvider, t],
+    [cacheKey, closeForm, refreshServers, selectedProvider, t, client],
   );
 
   const submitGlobalForm = useCallback(
@@ -487,7 +481,7 @@ export function useMcpServers({ selectedProvider, currentProjects }: UseMcpServe
       setSaveStatus('success');
       closeForm();
     },
-    [closeForm, refreshServers, selectedProvider, t],
+    [closeForm, refreshServers, selectedProvider, t, client],
   );
 
   const deleteServer = useCallback(
@@ -507,18 +501,27 @@ export function useMcpServers({ selectedProvider, currentProjects }: UseMcpServe
         setSaveStatus('error');
       }
     },
-    [cacheKey, refreshServers, selectedProvider, t],
+    [cacheKey, refreshServers, selectedProvider, t, client],
   );
 
   useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- Initialize the selected backend MCP snapshot and its request lifecycle.
     void refreshServers();
   }, [refreshServers]);
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [selectedProvider];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     setServerForm(null);
     setDeleteError(null);
     setSaveStatus(null);
-  }, [selectedProvider]);
+
+    })();
+  }
 
   useEffect(() => {
     if (saveStatus === null) {

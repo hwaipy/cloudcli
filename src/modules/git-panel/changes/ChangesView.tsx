@@ -70,7 +70,13 @@ export default function ChangesView({
       .finally(() => setPendingStageOps((count) => count - 1));
   }, []);
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [gitStatus, pendingStageOps];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     if (!gitStatus || gitStatus.error) {
       setSelectedFiles(new Set());
       return;
@@ -84,7 +90,9 @@ export default function ChangesView({
     // files staged outside the app (VSCode, terminal) show up here too. Also
     // re-runs when the queue drains, syncing to the final refreshed status.
     setSelectedFiles(new Set(gitStatus.staged ?? []));
-  }, [gitStatus, pendingStageOps]);
+
+    })();
+  }
 
   useEffect(() => {
     onExpandedFilesChange(hasExpandedFiles);

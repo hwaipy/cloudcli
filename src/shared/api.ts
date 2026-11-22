@@ -1,9 +1,5 @@
-import {
-  expireAuthSession,
-  getAuthTokenStorageKey,
-  getStoredAuthToken,
-  storeAuthToken,
-} from '@/shared/authToken';
+import type { SessionListState } from '@/shared/types';
+import { expireAuthSession, getAuthTokenStorageKey, getStoredAuthToken, storeAuthToken } from '@/shared/authToken';
 import { IS_PLATFORM, getHubBackendId, isHubRuntime, getHubRequestBackend, getHubResourceBackend, registerHubResourceBackend, withHubBackendUrl } from '@/shared/utils';
 import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
 
@@ -187,12 +183,11 @@ const del = withBody('DELETE');
  */
 export const sessionMessagesUrl = (
   sessionId: string,
-  { limit = null, offset = 0 }: { limit?: number | null; offset?: number } = {},
+  { limit = null, offset = 0, view }: { limit?: number | null; offset?: number; view?: 'outline' } = {},
 ): string => {
   const base = `/api/providers/sessions/${encodeURIComponent(sessionId)}/messages`;
-  return limit === null || limit === undefined
-    ? base
-    : `${base}${query({ limit, offset: offset ?? 0 })}`;
+  if (view === 'outline') return `${base}${query({view})}`;
+  return limit === null || limit === undefined ? base : `${base}${query({limit,offset:offset??0})}`;
 };
 
 const fileContentPath = (projectId: string, filePath: string) =>
@@ -210,7 +205,7 @@ async function aggregateHubRows(url: string, key: 'projects' | 'sessions' | 'con
   try {
     const listing = await fetch('/hub/backends', { cache: 'no-store' });
     if (!listing.ok) return listing;
-    const { backends } = await listing.json() as { backends: Array<{ id: string; name: string; online?: boolean }> };
+    const { backends } = await listing.json() as { backends: Array<{ id: string; name: string; color?: string; online?: boolean }> };
     const parsed = new URL(url, window.location.origin);
     const offset = Number(parsed.searchParams.get('offset')) || 0;
     const limit = Number(parsed.searchParams.get('limit')) || 40;
@@ -232,7 +227,7 @@ async function aggregateHubRows(url: string, key: 'projects' | 'sessions' | 'con
         for (const row of entries) {
           const id = key === 'projects' ? row.projectId : row.sessionId ?? row.id;
           if (typeof id === 'string') registerHubResourceBackend(key === 'projects' ? 'project' : 'session', id, backend.id);
-          rows.push({ ...row, __hubBackendId: backend.id, __hubBackendName: backend.name });
+          rows.push({ ...row, __hubBackendId: backend.id, __hubBackendName: backend.name, __hubBackendColor: backend.color });
         }
         if (key !== 'conversations' || !entries.length || !body.data?.hasMore) break;
       } while (rows.length < offset + limit);
@@ -348,6 +343,8 @@ export function createBackendApi(backendId?: string) {
   // the DB-assigned `projectId`; parameter names reflect that for clarity.
   projectIsolationCapabilities: (backendId?: string) => get('/api/projects/isolation-capabilities', backendId ? { hubBackendId: backendId } : {}),
   projects: (backendId?: string, options: Pick<RequestInit, 'signal'> = {}) => get('/api/projects', { ...options, ...(backendId ? { hubBackendId: backendId } : {}) }),
+  stashedProjects: () => aggregateHubRows('/api/projects/stashed', 'projects'),
+  setProjectListState: (projectId: string, state: SessionListState) => post(`/api/projects/${encodeURIComponent(projectId)}/list-state`, { state }),
   archivedProjects: () => aggregateHubRows('/api/projects/archived', 'projects'),
   projectSessions: (
     projectId: string,
@@ -401,6 +398,8 @@ export function createBackendApi(backendId?: string) {
   // - hardDelete: remove the row and, by default, its persisted transcript file
   deleteSession: (sessionId: string, hardDelete = false) =>
     del(`/api/providers/sessions/${sessionId}${query({ force: hardDelete })}`),
+  getStashedSessions: () => aggregateHubRows('/api/providers/sessions/stashed', 'sessions'),
+  setSessionListState: (sessionId:string,state:SessionListState) => post(`/api/providers/sessions/${encodeURIComponent(sessionId)}/list-state`,{state}),
   getArchivedSessions: () => aggregateHubRows('/api/providers/sessions/archived', 'sessions'),
   // Resolves one session (by app id or provider-native id) to its metadata and
   // owning project — used when a /session/<id> URL isn't in loaded payloads.
@@ -488,8 +487,8 @@ export function createBackendApi(backendId?: string) {
       oldPath?: string,
       options: ApiRequestOptions = {},
     ) => get(`/api/git/branch-diff/file${query({ project: projectId, base, file: filePath, oldPath })}`, options),
-    remoteStatus: (projectId: string) =>
-      get(`/api/git/remote-status${query({ project: projectId })}`),
+    remoteStatus: (projectId: string, options: ApiRequestOptions = {}) =>
+      get(`/api/git/remote-status${query({ project: projectId })}`, options),
     commits: (
       projectId: string,
       { limit }: { limit?: number } = {},
@@ -587,9 +586,19 @@ export function createBackendApi(backendId?: string) {
     },
     sessionMessages: (
       sessionId: string,
-      pagination: { limit?: number | null; offset?: number } = {},
+      pagination: { limit?: number | null; offset?: number; view?: 'outline' } = {},
       options: ApiRequestOptions = {},
     ) => get(sessionMessagesUrl(sessionId, pagination), options),
+    sessionHistoryProgress: (sessionId: string, options: ApiRequestOptions = {}) =>
+      get(`/api/providers/sessions/${encodeURIComponent(sessionId)}/history-progress`,options),
+    historyCalls: (ref: {sessionId: string; revision: string; groupId: string}, offset = 0, options: ApiRequestOptions = {}, at?: string) =>
+      get(`/api/providers/sessions/${encodeURIComponent(ref.sessionId)}/history/${encodeURIComponent(ref.revision)}/groups/${encodeURIComponent(ref.groupId)}${query({offset,at})}`,options),
+    liveHistoryCalls: (ref: {sessionId:string;revision:string}, ids:string[], options:ApiRequestOptions={}) =>
+      post(`/api/providers/sessions/${encodeURIComponent(ref.sessionId)}/history/${encodeURIComponent(ref.revision)}/live-calls`,{ids},options),
+    historyDetail: (ref: {sessionId: string; revision: string}, id: string, options: ApiRequestOptions = {}) =>
+      get(`/api/providers/sessions/${encodeURIComponent(ref.sessionId)}/history/${encodeURIComponent(ref.revision)}/tools/${encodeURIComponent(id)}`,options),
+    historyAsset: (ref: {sessionId: string; revision: string; id: string}, options: ApiRequestOptions = {}) =>
+      get(`/api/providers/sessions/${encodeURIComponent(ref.sessionId)}/history/${encodeURIComponent(ref.revision)}/assets/${encodeURIComponent(ref.id)}`,options),
     sessionTokenUsage: (sessionId: string) =>
       get(`/api/providers/sessions/${encodeURIComponent(sessionId)}/token-usage`),
     sessionActiveModel: (provider: string, sessionId: string) =>

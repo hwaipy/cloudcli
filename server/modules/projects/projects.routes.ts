@@ -1,8 +1,7 @@
 import express from 'express';
 
 import { getIsolationCapabilities } from '@/modules/project-isolation/index.js';
-import { requireOwnedProject, requireUserId } from '@/modules/access/index.js';
-
+import { requireOwnedProject, requireUserId, sessionOwnerScope } from '@/modules/access/index.js';
 import { createProject, updateProjectDisplayName } from '@/modules/projects/services/project-management.service.js';
 import { createProjectCloneRouter } from '@/modules/projects/project-clone.routes.js';
 import { createPendingCloneRequests } from '@/modules/projects/services/project-clone-request.service.js';
@@ -10,7 +9,7 @@ import { startCloneProject } from '@/modules/projects/services/project-clone.ser
 import { getProjectTaskMaster } from '@/modules/projects/services/projects-has-taskmaster.service.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 import { getArchivedProjectsWithSessions, getProjectSessionsPage, getProjectsWithSessions } from '@/modules/projects/services/projects-with-sessions-fetch.service.js';
-import { deleteOrArchiveProject, restoreArchivedProject } from '@/modules/projects/services/project-delete.service.js';
+import { deleteOrArchiveProject, restoreArchivedProject, moveProjectListState } from '@/modules/projects/services/project-delete.service.js';
 import { applyLegacyStarredProjectIds, toggleProjectStar } from '@/modules/projects/services/project-star.service.js';
 
 /**
@@ -79,7 +78,7 @@ router.get(
     const sessionsLimit = readOptionalNumericQueryValue(req.query.sessionsLimit) ?? undefined;
     const sessionsOffset = readOptionalNumericQueryValue(req.query.sessionsOffset) ?? undefined;
     const projects = await getProjectsWithSessions({
-      ownerUserId: requireUserId(req),
+      ownerUserId: sessionOwnerScope(requireUserId(req)),
       skipSynchronization,
       sessionsLimit,
       sessionsOffset,
@@ -88,18 +87,32 @@ router.get(
   }),
 );
 
+router.get('/stashed', asyncHandler(async (req, res) => {
+  const projects = await getArchivedProjectsWithSessions({ ownerUserId: sessionOwnerScope(requireUserId(req)), state: 'stashed' });
+  res.json(createApiSuccessResponse({ projects }));
+}));
+
+router.post('/:projectId/list-state', asyncHandler(async (req, res) => {
+  const state = req.body?.state;
+  if (state !== 'project' && state !== 'stashed' && state !== 'archived') throw new AppError('Invalid project list state', { code: 'INVALID_PROJECT_STATE', statusCode: 400 });
+  moveProjectListState(String(req.params.projectId), state);
+  res.json(createApiSuccessResponse({ projectId: req.params.projectId, state }));
+}));
+
 router.get(
   '/archived',
   asyncHandler(async (req, res) => {
-    const projects = await getArchivedProjectsWithSessions({ ownerUserId: requireUserId(req) });
+    const projects = await getArchivedProjectsWithSessions({ ownerUserId: sessionOwnerScope(requireUserId(req)) });
     res.json(createApiSuccessResponse({ projects }));
   }),
 );
 
 router.get(
-  '/:projectId/sessions',
+  '/:sessionProjectId/sessions',
   asyncHandler(async (req, res) => {
-    const projectId = typeof req.params.projectId === 'string' ? req.params.projectId : '';
+    const projectId = typeof req.params.sessionProjectId === 'string' ? req.params.sessionProjectId : '';
+    const ownerScope = sessionOwnerScope(requireUserId(req));
+    if (ownerScope !== undefined) requireOwnedProject(ownerScope, projectId);
     const limit = parseNonNegativeIntQuery(req.query.limit, 'limit', 20);
     const offset = parseNonNegativeIntQuery(req.query.offset, 'offset', 0);
     const sessionsPage = await getProjectSessionsPage(projectId, { limit, offset });

@@ -18,13 +18,13 @@ async function listen(server: http.Server): Promise<number> {
   return address.port;
 }
 
-async function fixture(registrationEnabled = false, seedRegisteredBackends: unknown[] = []) {
+async function fixture(registrationEnabled = false, seedRegisteredBackends: unknown[] = [], basePath = '/cloudcli') {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudcli-hub-test-'));
   const distDirectory = path.join(directory, 'dist');
   const publicDirectory = path.join(directory, 'public');
   await fs.mkdir(distDirectory);
   await fs.mkdir(publicDirectory);
-  await fs.writeFile(path.join(distDirectory, 'index.html'), '<html><head><link href="/favicon.svg"><script src="/cloudcli/assets/main.js"></script></head><body></body></html>');
+  await fs.writeFile(path.join(distDirectory, 'index.html'), `<html><head><link href="/favicon.svg"><script src="${basePath}/assets/main.js"></script></head><body></body></html>`);
   await fs.writeFile(path.join(publicDirectory, 'favicon.svg'), '<svg/>');
   await fs.writeFile(path.join(publicDirectory, 'manifest.json'), '{"start_url":"/","scope":"/","icons":[{"src":"/icons/icon.png"}]}');
   await fs.writeFile(path.join(publicDirectory, 'sw.js'), "const urlsToCache = ['/manifest.json'];");
@@ -68,7 +68,7 @@ async function fixture(registrationEnabled = false, seedRegisteredBackends: unkn
     authFile: path.join(directory, 'hub-auth.json'),
     distDirectory,
     publicDirectory,
-    basePath: '/cloudcli',
+    basePath,
   });
   const port = await listen(hub);
   return {
@@ -282,6 +282,26 @@ test('Hub selects a fixed backend and keeps API, streams, and static frontend on
     assert.equal((await fetch(`${hub.url}/logo.svg`)).status, 404);
     const deepLink = await fetch(`${hub.url}/session/abc?foo=1`, { redirect: 'manual' });
     assert.equal(deepLink.headers.get('location'), '/cloudcli/session/abc?foo=1');
+  } finally {
+    await hub.close();
+  }
+});
+
+test('Hub serves the root workspace and session deep links when it has no path prefix', async () => {
+  const hub = await fixture(false, [], '');
+  try {
+    for (const pathname of ['/', '/session/abc?foo=1']) {
+      const page = await fetch(`${hub.url}${pathname}`, { redirect: 'manual' });
+      assert.equal(page.status, 200);
+      const html = await page.text();
+      assert.match(html, /__CLOUDCLI_HUB__=true/);
+      assert.match(html, /src="\/assets\/main.js"/);
+      assert.match(html, /href="\/favicon.svg"/);
+    }
+    const manifest = await fetch(`${hub.url}/manifest.json`);
+    assert.deepEqual(await manifest.json(), {
+      start_url: '/', scope: '/', icons: [{ src: '/icons/icon.png' }],
+    });
   } finally {
     await hub.close();
   }

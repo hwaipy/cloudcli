@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import type { NormalizedMessage } from '@/shared/types';
 const question = (id: string) => ({ id, kind: 'text', role: 'assistant', provider: 'codex', content: 'Pick?', codexQuestions: [{ title: 'Pick?', options: ['Yes', 'No'] }] } as NormalizedMessage);

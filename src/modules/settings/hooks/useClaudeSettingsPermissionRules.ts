@@ -1,6 +1,6 @@
-import { useBackendApi } from '@/shared/context/BackendApiContext';
 import { useEffect, useState } from 'react';
 
+import { useBackendApi } from '@/shared/context/BackendApiContext';
 import { readApiJson } from '@/shared/api';
 import type { ClaudeSettingsPermissionSource } from '@/shared/types';
 
@@ -44,7 +44,7 @@ export function useClaudeSettingsPermissionRules() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [api.providers]);
 
   return { sources, loadFailed };
 }

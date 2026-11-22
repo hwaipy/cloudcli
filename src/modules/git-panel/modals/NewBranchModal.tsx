@@ -1,5 +1,5 @@
 import { Plus, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 type NewBranchModalProps = {
@@ -21,11 +21,19 @@ export default function NewBranchModal({
   const { t } = useTranslation();
   const [newBranchName, setNewBranchName] = useState('');
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [isOpen];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     if (!isOpen) {
       setNewBranchName('');
     }
-  }, [isOpen]);
+
+    })();
+  }
 
   const handleCreateBranch = async (): Promise<boolean> => {
     const branchName = newBranchName.trim();

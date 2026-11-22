@@ -49,6 +49,7 @@ const HOP_BY_HOP_HEADERS = new Set([
 ]);
 
 function normalizeBasePath(value: string): string {
+  if (value === '/') return '';
   if (!/^\/[a-zA-Z0-9/_-]+$/.test(value)) throw new Error('HUB_BASE_PATH must be a simple absolute path');
   return value.replace(/\/+$/, '');
 }
@@ -711,7 +712,7 @@ export function createHubServer(config: HubConfiguration): http.Server {
       proxyHttp(request, response, backend, assertion);
       return;
     }
-    if (pathname.startsWith('/session/')) {
+    if (config.basePath && pathname.startsWith('/session/')) {
       response.writeHead(308, { Location: `${config.basePath}${request.url}` }).end();
       return;
     }

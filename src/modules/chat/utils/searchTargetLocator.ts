@@ -80,6 +80,8 @@ export function findSearchTargetIndex(
           continue;
         }
 
+        if (message.historyToolGroup && targetTime >= messageTime && targetTime <= Date.parse(message.historyToolGroup.endTimestamp)) return index;
+
         const distance = Math.abs(messageTime - targetTime);
         if (distance < closestDistance) {
           closestDistance = distance;

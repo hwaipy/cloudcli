@@ -1,5 +1,5 @@
 import { RefreshCw, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { RemoveWorktreeOptions, WorktreeInfo } from '@/shared/types';
@@ -23,12 +23,20 @@ export default function RemoveWorktreeModal({
   const [deleteBranch, setDeleteBranch] = useState(true);
   const [force, setForce] = useState(false);
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [worktree];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     if (worktree) {
       setDeleteBranch(true);
       setForce(false);
     }
-  }, [worktree]);
+
+    })();
+  }
 
   const handleRemove = async () => {
     if (!worktree) {

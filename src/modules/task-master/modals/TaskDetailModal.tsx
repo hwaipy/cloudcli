@@ -1,23 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
-import {
-  AlertCircle,
-  ArrowRight,
-  CheckCircle,
-  ChevronDown,
-  ChevronRight,
-  Circle,
-  Clock,
-  Copy,
-  Edit,
-  Pause,
-  Save,
-  X,
-} from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle, ChevronDown, ChevronRight, Circle, Clock, Copy, Edit, Pause, Save, X } from 'lucide-react';
+import { useState } from 'react';
 
-import { cn,copyTextToClipboard } from '@/shared/utils';
-import { api } from '@/shared/api';
 import { useTaskMaster } from '@/modules/task-master/context/TaskMasterContext';
+import { api } from '@/shared/api';
 import type { TaskId, TaskMasterTask, TaskReference } from '@/shared/types';
+import { cn, copyTextToClipboard } from '@/shared/utils';
 
 type TaskDetailModalProps = {
   task: TaskMasterTask | null;
@@ -39,12 +26,12 @@ const STATUS_OPTIONS = [
 ];
 
 function getStatusIcon(status?: string) {
-  if (status === 'done') return CheckCircle;
-  if (status === 'in-progress') return Clock;
-  if (status === 'review') return AlertCircle;
-  if (status === 'deferred') return Pause;
-  if (status === 'cancelled') return X;
-  return Circle;
+  if (status === 'done') return <CheckCircle className="h-6 w-6 shrink-0 text-gray-600 dark:text-gray-400" />;
+  if (status === 'in-progress') return <Clock className="h-6 w-6 shrink-0 text-gray-600 dark:text-gray-400" />;
+  if (status === 'review') return <AlertCircle className="h-6 w-6 shrink-0 text-gray-600 dark:text-gray-400" />;
+  if (status === 'deferred') return <Pause className="h-6 w-6 shrink-0 text-gray-600 dark:text-gray-400" />;
+  if (status === 'cancelled') return <X className="h-6 w-6 shrink-0 text-gray-600 dark:text-gray-400" />;
+  return <Circle className="h-6 w-6 shrink-0 text-gray-600 dark:text-gray-400" />;
 }
 
 function getPriorityBadgeClass(priority?: string): string {
@@ -72,12 +59,20 @@ export default function TaskDetailModal({
   const [showTestStrategy, setShowTestStrategy] = useState(false);
   const [editableTask, setEditableTask] = useState<TaskMasterTask | null>(task);
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [task];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     setEditableTask(task);
     setIsEditMode(false);
-  }, [task]);
 
-  const StatusIcon = useMemo(() => getStatusIcon(task?.status), [task?.status]);
+    })();
+  }
+
+  const statusIcon = getStatusIcon(task?.status);
 
   if (!isOpen || !task || !editableTask) {
     return null;
@@ -156,7 +151,7 @@ export default function TaskDetailModal({
       >
         <div className="flex items-center justify-between border-b border-gray-200 p-4 dark:border-gray-700 md:p-6">
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            <StatusIcon className="h-6 w-6 text-blue-600 dark:text-blue-400" />
+            {statusIcon}
             <div className="min-w-0 flex-1">
               <button
                 onClick={() => copyTextToClipboard(String(task.id))}

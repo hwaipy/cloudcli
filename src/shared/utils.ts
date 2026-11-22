@@ -1,8 +1,7 @@
-import type { HubDesktopNotificationsBridge } from '@/shared/types';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
-import type { NormalizedMessage, Project, ProjectSession, SlashCommand } from '@/shared/types';
+import type { HubDesktopNotificationsBridge, NormalizedMessage, Project, ProjectSession, SlashCommand } from '@/shared/types';
 
 //----------------- DATE AND TIME DISPLAY ------------
 
@@ -59,8 +58,9 @@ export function getHubBackendId(): string | null {
 /** Detects the Hub-served CloudCLI application even when a static frontend host omits Hub's runtime injection script. */
 export function isHubRuntime(): boolean {
   if (typeof window === 'undefined') return false;
-  const injected = (window as Window & { __CLOUDCLI_BACKEND_ID__?: string }).__CLOUDCLI_BACKEND_ID__;
-  return Boolean(injected)
+  const runtime = window as Window & { __CLOUDCLI_HUB__?: boolean; __CLOUDCLI_BACKEND_ID__?: string };
+  return runtime.__CLOUDCLI_HUB__ === true
+    || Boolean(runtime.__CLOUDCLI_BACKEND_ID__)
     || new URLSearchParams(window.location.search).has('hub_backend')
     || window.location.pathname === '/cloudcli'
     || window.location.pathname.startsWith('/cloudcli/');

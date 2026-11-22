@@ -1,10 +1,10 @@
-import { MessageSquare, Folder, GitBranch, ClipboardCheck, MonitorPlay, ChevronDown, type LucideIcon } from 'lucide-react';
+import { MessageSquare, Folder, GitBranch, ClipboardCheck, ChevronDown, type LucideIcon } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { Dispatch, KeyboardEvent, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Tooltip, PillBar, Pill } from '@/shared/ui';
-import type { AppTab } from '@/shared/types';
+import type { AppTab, WorkspaceGitSummary } from '@/shared/types';
 import { usePlugins,PluginIcon } from '@/modules/plugins';
 
 type WorkspaceTabsProps = {
@@ -12,7 +12,8 @@ type WorkspaceTabsProps = {
   setActiveTab: Dispatch<SetStateAction<AppTab>>;
   containerOnly?: boolean;
   shouldShowTasksTab: boolean;
-  shouldShowBrowserTab: boolean;
+  shouldShowBrowserTab?: boolean;
+  gitSummary?: WorkspaceGitSummary | null;
 };
 
 type BuiltInTab = {
@@ -38,13 +39,6 @@ const BASE_TABS: BuiltInTab[] = [
   { kind: 'builtin', id: 'git',   labelKey: 'tabs.git',   icon: GitBranch },
 ];
 
-const BROWSER_TAB: BuiltInTab = {
-  kind: 'builtin',
-  id: 'browser',
-  labelKey: 'tabs.browser',
-  icon: MonitorPlay,
-};
-
 const TASKS_TAB: BuiltInTab = {
   kind: 'builtin',
   id: 'tasks',
@@ -52,13 +46,21 @@ const TASKS_TAB: BuiltInTab = {
   icon: ClipboardCheck,
 };
 
+function GitTabBadge({ summary }: { summary?: WorkspaceGitSummary | null }) {
+  if (!summary) return null;
+  return <>
+    {summary.changedFiles > 0 && <span className="text-[10px] tabular-nums text-amber-600 dark:text-amber-400">{summary.changedFiles}</span>}
+    {(summary.ahead > 0 || summary.unpublished) && <span className="text-[10px] tabular-nums text-green-600 dark:text-green-400">↑{summary.ahead > 0 ? summary.ahead : ''}</span>}
+  </>;
+}
+
 /** Rendered by WorkspaceHeader to show the built-in workspace tabs plus any enabled plugin tabs. */
 export default function WorkspaceTabs({
   activeTab,
   containerOnly = false,
   setActiveTab,
   shouldShowTasksTab,
-  shouldShowBrowserTab,
+  gitSummary,
 }: WorkspaceTabsProps) {
   const { t } = useTranslation();
   const { plugins } = usePlugins();
@@ -70,8 +72,7 @@ export default function WorkspaceTabs({
   const [isMenuOpen, setIsMenuOpen] = useState(false);
 
   const builtInTabs: BuiltInTab[] = [
-    ...BASE_TABS.filter((tab) => !containerOnly || tab.id !== 'git'),
-    ...(!containerOnly && shouldShowBrowserTab ? [BROWSER_TAB] : []),
+    ...BASE_TABS.filter((tab) => tab.id !== 'git' || gitSummary?.isRepository),
     ...(!containerOnly && shouldShowTasksTab ? [TASKS_TAB] : []),
   ];
 
@@ -152,7 +153,7 @@ export default function WorkspaceTabs({
             {index === builtInTabs.length && pluginTabs.length > 0 && (
               <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-border" />
             )}
-            <Tooltip content={displayLabel} position="bottom">
+            <Tooltip content={tab.id === 'git' && gitSummary ? `${displayLabel} · ${gitSummary.changedFiles} 个未提交文件 · ${gitSummary.unpublished ? '未设置上游分支' : `${gitSummary.ahead} 个未推送提交`}` : displayLabel} position="bottom">
               <Pill
                 role="tab"
                 aria-label={displayLabel}
@@ -161,7 +162,7 @@ export default function WorkspaceTabs({
                 isActive={isActive}
                 onClick={() => setActiveTab(tab.id)}
                 onKeyDown={handleTabKeyDown}
-                className="h-8 max-w-44 px-2.5 py-[5px]"
+                className="h-8 max-w-44 px-2 py-[5px] sm:px-2.5"
               >
                 {tab.kind === 'builtin' ? (
                   <tab.icon className="h-3.5 w-3.5 shrink-0" strokeWidth={isActive ? 2.2 : 1.8} />
@@ -172,9 +173,7 @@ export default function WorkspaceTabs({
                     className="flex h-3.5 w-3.5 shrink-0 items-center justify-center [&>svg]:h-full [&>svg]:w-full"
                   />
                 )}
-                <span className={`${isActive ? 'inline max-w-28' : 'hidden'} truncate sm:max-w-36 lg:inline`}>
-                  {displayLabel}
-                </span>
+                {tab.id === 'git' && <GitTabBadge summary={gitSummary} />}
               </Pill>
             </Tooltip>
           </Fragment>
@@ -193,7 +192,8 @@ export default function WorkspaceTabs({
           className="flex h-8 max-w-full items-center gap-2 rounded-lg border border-border/60 bg-muted/50 px-2.5 text-sm text-foreground"
         >
           {selectedTab.kind === 'builtin' ? <selectedTab.icon className="h-4 w-4 shrink-0" /> : <PluginIcon pluginName={selectedTab.pluginName} iconFile={selectedTab.iconFile} className="h-4 w-4 shrink-0" />}
-          <span className="min-w-0 truncate">{selectedTab.kind === 'builtin' ? t(selectedTab.labelKey) : selectedTab.label}</span>
+
+          {selectedTab.id === 'git' && <GitTabBadge summary={gitSummary} />}
           <ChevronDown className="h-4 w-4 shrink-0" />
         </button>
         {isMenuOpen && (
@@ -202,13 +202,15 @@ export default function WorkspaceTabs({
               <button
                 key={tab.id}
                 type="button"
+                aria-label={tab.kind === 'builtin' ? t(tab.labelKey) : tab.label}
                 role="menuitemradio"
                 aria-checked={tab.id === activeTab}
                 onClick={() => { setActiveTab(tab.id); setIsMenuOpen(false); }}
                 className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
               >
                 {tab.kind === 'builtin' ? <tab.icon className="h-4 w-4 shrink-0" /> : <PluginIcon pluginName={tab.pluginName} iconFile={tab.iconFile} className="h-4 w-4 shrink-0" />}
-                <span className="truncate">{tab.kind === 'builtin' ? t(tab.labelKey) : tab.label}</span>
+                {tab.id === 'git' && <GitTabBadge summary={gitSummary} />}
+                <span className="sr-only">{tab.kind === 'builtin' ? t(tab.labelKey) : tab.label}</span>
                 {tab.id === activeTab && <span className="ml-auto text-primary">✓</span>}
               </button>
             ))}

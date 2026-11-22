@@ -122,15 +122,31 @@ export function useSlashCommands({
     });
   }, [projectCommands, selectedProject]);
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [showCommandMenu];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     if (!showCommandMenu) {
       setSelectedCommandIndex(-1);
     }
-  }, [showCommandMenu]);
 
-  useEffect(() => {
+    })();
+  }
+
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs2 = [commandQuery, slashCommands];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs2, setPreviousResetInputs2] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs2 === null || resetInputs2.some((value, index) => !Object.is(value, previousResetInputs2[index]))) {
+    setPreviousResetInputs2(resetInputs2);
+    (() => {
     setFilteredCommands(filterSlashCommands(slashCommands, commandQuery));
-  }, [commandQuery, slashCommands]);
+
+    })();
+  }
 
   const frequentCommands = useMemo(() => {
     if (!selectedProject || slashCommands.length === 0) {

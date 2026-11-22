@@ -139,6 +139,7 @@ export const userDb = {
     db.exec(`CREATE TABLE IF NOT EXISTS hub_user_mappings (
       hub_user_id TEXT PRIMARY KEY NOT NULL,
       user_id INTEGER NOT NULL UNIQUE,
+      display_username TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     )`);
@@ -148,14 +149,18 @@ export const userDb = {
         FROM hub_user_mappings JOIN users ON users.id = hub_user_mappings.user_id
         WHERE hub_user_mappings.hub_user_id = ? AND users.is_active = 1
       `).get(hubUserId) as UserPublicRow | undefined;
-      if (mapped) return mapped;
+      if (mapped) {
+        db.prepare('UPDATE hub_user_mappings SET display_username = ? WHERE hub_user_id = ? AND display_username IS NOT ?')
+          .run(username, hubUserId, username);
+        return mapped;
+      }
 
       const existingByName = db.prepare('SELECT id FROM users WHERE username = ? AND is_active = 1').get(username) as { id: number } | undefined;
       const existingMapping = existingByName
         ? db.prepare('SELECT hub_user_id FROM hub_user_mappings WHERE user_id = ?').get(existingByName.id) as { hub_user_id: string } | undefined
         : undefined;
       if (existingByName && !existingMapping) {
-        db.prepare('INSERT INTO hub_user_mappings (hub_user_id, user_id) VALUES (?, ?)').run(hubUserId, existingByName.id);
+        db.prepare('INSERT INTO hub_user_mappings (hub_user_id, user_id, display_username) VALUES (?, ?, ?)').run(hubUserId, existingByName.id, username);
         return userDb.getUserById(existingByName.id)!;
       }
 
@@ -163,7 +168,7 @@ export const userDb = {
       const created = db.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)')
         .run(internalUsername, `hub-internal:${randomBytes(48).toString('hex')}`);
       const localUserId = Number(created.lastInsertRowid);
-      db.prepare('INSERT INTO hub_user_mappings (hub_user_id, user_id) VALUES (?, ?)').run(hubUserId, localUserId);
+      db.prepare('INSERT INTO hub_user_mappings (hub_user_id, user_id, display_username) VALUES (?, ?, ?)').run(hubUserId, localUserId, username);
       const userCount = (db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number }).count;
       if (userCount === 1) {
         db.prepare('UPDATE projects SET owner_user_id = ? WHERE owner_user_id IS NULL').run(localUserId);

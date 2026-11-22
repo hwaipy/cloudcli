@@ -6,12 +6,14 @@ import test from 'node:test';
 
 import Database from 'better-sqlite3';
 
-import { requireOwnedProject, requireOwnedProjectPath, requireOwnedSession } from '@/modules/access/index.js';
+import { canAccessSession, requireAccessibleSession, requireOwnedProject, requireOwnedProjectPath, sessionOwnerScope } from '@/modules/access/index.js';
 import { canReadAsset, recordAssetOwners } from '@/modules/assets/index.js';
 import { closeConnection, initializeDatabase, projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 
 test('two accounts see only their own projects and sessions', async () => {
   const previousDatabasePath = process.env.DATABASE_PATH;
+  const previousShareSessions = process.env.CLOUDCLI_SHARE_SESSIONS;
+  delete process.env.CLOUDCLI_SHARE_SESSIONS;
   const directory = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-ownership-'));
   closeConnection();
   process.env.DATABASE_PATH = path.join(directory, 'auth.db');
@@ -37,15 +39,29 @@ test('two accounts see only their own projects and sessions', async () => {
     assert.equal(sessionsDb.getSessionById('second-session', first), null);
     assert.throws(() => requireOwnedProject(first, secondProject.project_id));
     assert.throws(() => requireOwnedProjectPath(first, secondPath));
-    assert.throws(() => requireOwnedSession(first, 'second-session'));
+    assert.throws(() => requireAccessibleSession(first, 'second-session'));
     assert.equal(projectsDb.createProjectPath(secondPath, null, first).project?.owner_user_id, second);
     recordAssetOwners([{ filename: 'second-upload.png' }], second);
     assert.equal(canReadAsset('second-upload.png', first), false);
     assert.equal(canReadAsset('second-upload.png', second), true);
     assert.equal(canReadAsset('legacy-upload.png', first), true);
     assert.equal(canReadAsset('legacy-upload.png', second), false);
+
+    process.env.CLOUDCLI_SHARE_SESSIONS = 'true';
+    assert.equal(sessionOwnerScope(first), undefined);
+    assert.equal(sessionOwnerScope(0), 0);
+    assert.equal(canAccessSession(0, 'second-session'), false);
+    assert.equal(canAccessSession(first, 'missing-session'), false);
+    requireAccessibleSession(first, 'second-session');
+    requireAccessibleSession(second, 'first-session');
+    assert.equal(projectsDb.getProjectPaths(sessionOwnerScope(first)).length, 2);
+    assert.equal(sessionsDb.getAllSessions(sessionOwnerScope(second)).length, 2);
+    assert.throws(() => requireOwnedProject(first, secondProject.project_id));
+    assert.throws(() => requireOwnedProjectPath(first, secondPath));
   } finally {
     closeConnection();
+    if (previousShareSessions === undefined) delete process.env.CLOUDCLI_SHARE_SESSIONS;
+    else process.env.CLOUDCLI_SHARE_SESSIONS = previousShareSessions;
     if (previousDatabasePath === undefined) delete process.env.DATABASE_PATH;
     else process.env.DATABASE_PATH = previousDatabasePath;
     await rm(directory, { recursive: true, force: true });

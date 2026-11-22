@@ -6,19 +6,12 @@ import { api } from '@/shared/api';
 export function useBrowserUseEnabled() {
   const [browserUseEnabled, setBrowserUseEnabled] = useState(false);
 
-  const loadBrowserUseSettings = useCallback(async () => {
-    try {
-      const response = await api.browserUse.settings();
+  const loadBrowserUseSettings = useCallback(() => api.browserUse.settings()
+    .then(async (response) => {
       const data = await response.json();
-      setBrowserUseEnabled(Boolean(
-        response.ok
-        && data?.success !== false
-        && data?.data?.settings?.enabled,
-      ));
-    } catch {
-      setBrowserUseEnabled(false);
-    }
-  }, []);
+      setBrowserUseEnabled(Boolean(response.ok && data?.success !== false && data?.data?.settings?.enabled));
+    })
+    .catch(() => setBrowserUseEnabled(false)), []);
 
   useEffect(() => {
     void loadBrowserUseSettings();

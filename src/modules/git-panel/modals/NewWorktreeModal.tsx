@@ -1,5 +1,5 @@
 import { GitFork, RefreshCw } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 type NewWorktreeModalProps = {
@@ -41,7 +41,13 @@ export default function NewWorktreeModal({
   const [selectedBaseBranch, setSelectedBaseBranch] = useState('');
   const [openAfterCreate, setOpenAfterCreate] = useState(true);
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [isOpen, baseBranch, localBranches];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     if (!isOpen) {
       setBranchName('');
       setOpenAfterCreate(true);
@@ -51,7 +57,9 @@ export default function NewWorktreeModal({
         : localBranches[0] ?? '';
       setSelectedBaseBranch(availableBaseBranch);
     }
-  }, [isOpen, baseBranch, localBranches]);
+
+    })();
+  }
 
   const trimmedBranch = branchName.trim();
   const branchExists = localBranches.includes(trimmedBranch);

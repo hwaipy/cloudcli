@@ -47,6 +47,7 @@ export function usePrdRegistry({ projectId }: UsePrdRegistryArgs): UsePrdRegistr
   }, [projectId]);
 
   useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- Hydrate the selected project registry from the backend when its scope changes.
     void refreshExistingPrds();
   }, [refreshExistingPrds]);
 

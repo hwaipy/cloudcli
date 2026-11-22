@@ -26,6 +26,7 @@ export const isValidRefreshedToken = (token: unknown): token is string =>
 type TokenClaims = {
   issuedAt: number;
   expiresAt: number;
+  isHubSession: boolean;
 };
 
 const readTokenClaims = (token: unknown): TokenClaims | null => {
@@ -39,7 +40,12 @@ const readTokenClaims = (token: unknown): TokenClaims | null => {
       encodedPayload.length + ((4 - (encodedPayload.length % 4)) % 4),
       '=',
     );
-    const payload = JSON.parse(atob(paddedPayload)) as { iat?: unknown; exp?: unknown };
+    const payload = JSON.parse(atob(paddedPayload)) as {
+      iat?: unknown;
+      exp?: unknown;
+      iss?: unknown;
+      hubUserId?: unknown;
+    };
 
     if (
       typeof payload.iat !== 'number' ||
@@ -50,7 +56,11 @@ const readTokenClaims = (token: unknown): TokenClaims | null => {
       return null;
     }
 
-    return { issuedAt: payload.iat * 1000, expiresAt: payload.exp * 1000 };
+    return {
+      issuedAt: payload.iat * 1000,
+      expiresAt: payload.exp * 1000,
+      isHubSession: payload.iss === 'cloudcli-hub' && typeof payload.hubUserId === 'string' && Boolean(payload.hubUserId),
+    };
   } catch {
     return null;
   }
@@ -116,3 +126,14 @@ export const storeAuthToken = (token: unknown, backendId?: string | null): boole
   }
   return true;
 };
+
+/** Used by AuthContext to recover sessions saved by Hub pages that previously used the standalone token key. */
+export function restoreLegacyHubAuthToken(): void {
+  if (!isHubRuntime()) return;
+  const legacyToken = localStorage.getItem('auth-token');
+  if (!readTokenClaims(legacyToken)?.isHubSession) return;
+  if (!localStorage.getItem(getAuthTokenStorageKey())) {
+    storeAuthToken(legacyToken);
+  }
+  localStorage.removeItem('auth-token');
+}

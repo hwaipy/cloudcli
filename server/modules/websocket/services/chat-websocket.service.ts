@@ -3,12 +3,12 @@ import path from 'node:path';
 import type { WebSocket } from 'ws';
 
 import { canReadAsset } from '@/modules/assets/index.js';
-import { chatSendReceiptsDb, sessionDraftsDb, sessionsDb } from '@/modules/database/index.js';
+import { chatMessageSendersDb, chatSendReceiptsDb, sessionDraftsDb, sessionsDb } from '@/modules/database/index.js';
 import { providerCapabilitiesService, providerModelsService, sessionsService } from '@/modules/providers/index.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { broadcastSessionUpserted } from '@/modules/websocket/services/session-upsert-broadcast.service.js';
 import { clientUserIds, connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
-import { ownsSession } from '@/modules/access/index.js';
+import { canAccessSession } from '@/modules/access/index.js';
 import {
   getGlobalImageAssetsDir,
   isImageAttachmentDescriptor,
@@ -397,6 +397,7 @@ async function dispatchRun(
     const acceptedUserMessage = createNormalizedMessage({
       id: clientMessageId ? `local_${clientMessageId}` : generateMessageId('local'),
       kind: 'text', role: 'user', provider, sessionId, content: command,
+      sender: chatMessageSendersDb.getSender(Number(userId)),
       images: runtimeOptions.images, files: runtimeOptions.files,
     });
     run.writer.send(acceptedUserMessage);
@@ -638,6 +639,7 @@ async function handleChatSteer(
     run.writer.send(createNormalizedMessage({
       id: generateMessageId('steer'), kind: 'text', role: 'user',
       provider: 'codex', sessionId, content,
+      sender: chatMessageSendersDb.getSender(numericUserId),
     }));
     sendJson(ws, { kind: 'chat_steer_accepted', sessionId, clientMessageId });
   } catch (error) {
@@ -722,7 +724,7 @@ function handleChatSubscribe(
     if (!sessionId) {
       continue;
     }
-    if (!ownsSession(userId, sessionId)) {
+    if (!canAccessSession(userId, sessionId)) {
       sendProtocolError(ws, 'SESSION_NOT_FOUND', 'Session not found.', sessionId);
       continue;
     }
@@ -797,7 +799,7 @@ function handlePermissionResponse(
     dependencies.runtime.getPendingApprovalsForSession(run.sessionId).some((request) =>
       typeof request === 'object' && request !== null && 'requestId' in request
       && request.requestId === data.requestId))?.sessionId;
-  if (!sessionId || !ownsSession(userId, sessionId) || !dependencies.runtime.getPendingApprovalsForSession(sessionId).some((request) =>
+  if (!sessionId || !canAccessSession(userId, sessionId) || !dependencies.runtime.getPendingApprovalsForSession(sessionId).some((request) =>
     typeof request === 'object' && request !== null && 'requestId' in request && request.requestId === data.requestId)) {
     sendProtocolError(ws, 'PERMISSION_NOT_FOUND', 'Permission request not found.');
     return;
@@ -858,7 +860,7 @@ export async function runDetachedChatTurn(
   dependencies: ChatWebSocketDependencies,
 ): Promise<{ started: boolean; error: string | null; code?: string }> {
   const session = sessionsDb.getSessionById(input.sessionId);
-  if (!session || session.owner_user_id !== Number(input.userId)) {
+  if (!session || !canAccessSession(Number(input.userId), input.sessionId)) {
     return { started: false, error: 'The session no longer exists.' };
   }
 
@@ -925,7 +927,7 @@ export function handleChatConnection(
       }
       if (messageType !== 'chat.subscribe' && messageType !== 'chat.permission-response') {
         const sessionId = readRequiredSessionId(data);
-        if (sessionId && !ownsSession(numericUserId, sessionId)) {
+        if (sessionId && !canAccessSession(numericUserId, sessionId)) {
           sendProtocolError(ws, 'SESSION_NOT_FOUND', 'Session not found.', sessionId);
           return;
         }

@@ -4,11 +4,8 @@ import { act, render, renderHook } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, test } from 'vitest';
 
-import {
-  UiPreferencesProvider,
-  useSetUiPreference,
-  useUiPreferences,
-} from '@/shared/context/UiPreferencesContext';
+import { useSetUiPreference, useUiPreferences } from '@/shared/context/UiPreferencesContext';
+import { UiPreferencesProvider } from '@/shared/context/UiPreferencesProvider';
 import { readUserPreference, writeUserPreference, resetUserPreferences } from '@/shared/userSettings';
 
 /**

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
@@ -20,32 +20,35 @@ type ChatMessageImagesProps = {
  * (`~/.cloudcli/assets`), then from the project files route as a fallback for
  * sessions recorded before attachments moved to the global store.
  */
-function useChatImageSrc(image: ChatImage, projectId?: string | null): { src: string | null; failed: boolean } {
+function useChatImageSrc(image: ChatImage, projectId?: string | null, visible = true): { src: string | null; failed: boolean } {
   const [src, setSrc] = useState<string | null>(image.data || null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (image.data) {
+      // eslint-disable-next-line react/set-state-in-effect -- Authenticated blob URLs belong to this committed effect and are revoked by its cleanup.
       setSrc(image.data);
       setFailed(false);
       return;
     }
 
+    if(!visible)return;
     const imagePath = image.path;
-    if (!imagePath) {
+    if (!imagePath && !image.historyAsset) {
       setSrc(null);
       setFailed(true);
       return;
     }
 
-    const filename = imagePath.split(/[\\/]/).pop() || '';
+    const filename = (imagePath || '').split(/[\\/]/).pop() || '';
     let objectUrl: string | null = null;
     const controller = new AbortController();
 
     const candidateRequests: Array<() => Promise<Response>> = [
+      ...(image.historyAsset ? [() => api.providers.historyAsset(image.historyAsset!, {signal:controller.signal})] : []),
       () => api.assets.image(filename, { signal: controller.signal, hubBackendId: getHubResourceBackend('project', projectId) ?? undefined }),
       ...(projectId
-        ? [() => api.readFileBlob(projectId, imagePath, { signal: controller.signal })]
+        ? [() => api.readFileBlob(projectId, imagePath!, { signal: controller.signal })]
         : []),
     ];
 
@@ -79,7 +82,7 @@ function useChatImageSrc(image: ChatImage, projectId?: string | null): { src: st
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [image.data, image.path, projectId]);
+  }, [image.data, image.path, image.historyAsset, projectId, visible]);
 
   return { src, failed };
 }
@@ -134,24 +137,33 @@ export function ImageLightbox({ src, alt, onClose }: { src: string; alt: string;
 function ChatMessageImage({ image, projectId }: { image: ChatImage; projectId?: string | null }) {
   const openContextMenu = useAppContextMenu();
   const { t } = useTranslation();
-  const { src, failed } = useChatImageSrc(image, projectId);
+  const imageRef=useRef<HTMLDivElement>(null);
+  // Complete text layouts keep every thumbnail slot mounted; network image
+  // reads still wait until that slot approaches the viewport.
+  const [visible,setVisible]=useState(typeof IntersectionObserver==='undefined');
+  useEffect(()=>{
+    const node=imageRef.current;if(!node||visible)return;
+    const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)){setVisible(true);observer.disconnect();}},{rootMargin:'300px'});
+    observer.observe(node);return()=>observer.disconnect();
+  },[visible]);
+  const { src, failed } = useChatImageSrc(image, projectId, visible);
   const [expanded, setExpanded] = useState(false);
   const alt = image.name || 'Attached image';
 
   if (failed) {
     return (
-      <div className="flex h-28 w-28 items-center justify-center rounded-xl border border-border/50 bg-muted px-2 text-center text-[10px] text-muted-foreground">
+      <div ref={imageRef} className="flex h-28 w-28 items-center justify-center rounded-xl border border-border/50 bg-muted px-2 text-center text-[10px] text-muted-foreground">
         {alt}
       </div>
     );
   }
 
   if (!src) {
-    return <div className="h-28 w-28 animate-pulse rounded-xl border border-border/50 bg-muted" />;
+    return <div ref={imageRef} className="h-28 w-28 animate-pulse rounded-xl border border-border/50 bg-muted" />;
   }
 
   return (
-    <>
+    <div ref={imageRef}>
       <button
         type="button"
         onContextMenu={(event) => openContextMenu(event, [
@@ -160,16 +172,16 @@ function ChatMessageImage({ image, projectId }: { image: ChatImage; projectId?: 
         ])}
         onClick={() => setExpanded(true)}
         aria-label={t('chat:misc.expandImage', { name: alt })}
-        className="block overflow-hidden rounded-xl border border-border/50 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/60"
+        className="block h-28 w-28 overflow-hidden rounded-xl border border-border/50 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/60"
       >
         <img
           src={src}
           alt={alt}
-          className="h-28 w-28 cursor-zoom-in object-cover transition-transform duration-200 hover:scale-105"
+          className="h-full w-full cursor-zoom-in object-cover transition-transform duration-200 hover:scale-105"
         />
       </button>
       {expanded && <ImageLightbox src={src} alt={alt} onClose={() => setExpanded(false)} />}
-    </>
+    </div>
   );
 }
 

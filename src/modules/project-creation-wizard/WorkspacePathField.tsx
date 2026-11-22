@@ -31,6 +31,7 @@ export default function WorkspacePathField({
 
   useEffect(() => {
     if (value.trim().length <= 2) {
+      // eslint-disable-next-line react/set-state-in-effect -- The debounced filesystem lookup owns clearing obsolete suggestions and cancelling the timer.
       setPathSuggestions([]);
       setShowPathDropdown(false);
       return;

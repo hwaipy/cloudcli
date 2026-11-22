@@ -20,7 +20,8 @@
 export { ActionMenu } from '@/shared/ui/ActionMenu';
 export { AccountAvatar } from '@/shared/ui/AccountAvatar';
 export { Badge } from '@/shared/ui/Badge';
-export { Button, buttonVariants } from '@/shared/ui/Button';
+export { buttonVariants } from '@/shared/ui/Button';
+export { Button } from '@/shared/ui/ButtonView';
 export { Card, CardHeader, CardTitle, CardContent, CardFooter } from '@/shared/ui/Card';
 export { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/shared/ui/Collapsible';
 export { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from '@/shared/ui/Command';
@@ -32,4 +33,5 @@ export { ScrollArea } from '@/shared/ui/ScrollArea';
 export { Shimmer } from '@/shared/ui/Shimmer';
 export { Tooltip } from '@/shared/ui/Tooltip';
 
-export { ContextMenuProvider, useAppContextMenu } from '@/shared/ui/ContextMenu';
+export { useAppContextMenu } from '@/shared/ui/ContextMenu';
+export { ContextMenuProvider } from '@/shared/ui/ContextMenuProvider';

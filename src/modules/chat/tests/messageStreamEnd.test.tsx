@@ -4,7 +4,7 @@ import { render } from '@testing-library/react';
 import { test } from 'vitest';
 
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
-import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
+import { UiPreferencesProvider } from '@/shared/context/UiPreferencesProvider';
 import type { ChatMessage, DiffLine } from '@/shared/types';
 
 /**

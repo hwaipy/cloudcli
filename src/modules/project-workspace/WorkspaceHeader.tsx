@@ -1,8 +1,10 @@
+import { useEffect } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 
 import type { AppTab, Project, ProjectSession } from '@/shared/types';
 import MobileMenuButton from '@/modules/project-workspace/MobileMenuButton';
 import WorkspaceConnectionStatus from '@/modules/project-workspace/WorkspaceConnectionStatus';
+import { useWorkspaceGitSummary } from '@/modules/project-workspace/hooks/useWorkspaceGitSummary';
 import WorkspaceTabs from '@/modules/project-workspace/WorkspaceTabs';
 import WorkspaceTitle from '@/modules/project-workspace/WorkspaceTitle';
 
@@ -32,10 +34,16 @@ export default function WorkspaceHeader({
   onRenameSession,
 }: WorkspaceHeaderProps) {
 
+  const gitSummary = useWorkspaceGitSummary(selectedProject.projectId, true, activeTab);
+
+  useEffect(() => {
+    if (activeTab === 'git' && gitSummary && !gitSummary.isRepository) setActiveTab('chat');
+  }, [activeTab, gitSummary, setActiveTab]);
+
   return (
-    <header className="pwa-header-safe relative z-30 flex-shrink-0 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm sm:px-4 sm:py-2">
-      <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-        <div className="flex min-w-0 items-center gap-2 sm:max-w-[min(34%,24rem)] sm:flex-[1_1_18rem]">
+    <header className="pwa-header-safe relative z-30 flex-shrink-0 border-b border-border/60 bg-background px-3 py-1.5 sm:bg-background/95 sm:px-4 sm:py-2 sm:backdrop-blur-sm">
+      <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-[min(34%,24rem)] sm:flex-[1_1_18rem]">
           {isMobile && <MobileMenuButton onMenuClick={onMenuClick} />}
           <WorkspaceTitle
             activeTab={activeTab}
@@ -47,8 +55,9 @@ export default function WorkspaceHeader({
           <WorkspaceConnectionStatus />
         </div>
 
-        <div className="min-w-0 sm:flex-1">
+        <div className="w-[46%] min-w-0 shrink-0 sm:w-auto sm:flex-1">
           <WorkspaceTabs
+            gitSummary={gitSummary}
             containerOnly={selectedProject.strictFileIsolation}
             activeTab={activeTab}
             setActiveTab={setActiveTab}

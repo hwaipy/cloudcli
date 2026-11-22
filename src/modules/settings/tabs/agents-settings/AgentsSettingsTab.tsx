@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 
-import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSettingsProject, ClaudePermissionsState, CodexPermissionMode, CursorPermissionsState, ProviderAuthStatus } from '@/shared/types';
 import AgentCategoryContentSection from '@/modules/settings/tabs/agents-settings/sections/AgentCategoryContentSection';
 import AgentCategoryTabsSection from '@/modules/settings/tabs/agents-settings/sections/AgentCategoryTabsSection';
 import AgentSelectorSection from '@/modules/settings/tabs/agents-settings/sections/AgentSelectorSection';
+import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSettingsProject, ClaudePermissionsState, CodexPermissionMode, CursorPermissionsState, ProviderAuthStatus } from '@/shared/types';
 
 type ProviderAuthStatusByProvider = Record<AgentProvider, ProviderAuthStatus>;
 
@@ -43,9 +43,17 @@ export default function AgentsSettingsTab({
     return (['claude', 'cursor', 'codex', 'opencode'] as AgentProvider[]).filter(agent => providerAuthStatus[agent].installed === true);
   }, [providerAuthStatus]);
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [visibleAgents, selectedAgent];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     if (!visibleAgents.includes(selectedAgent) && visibleAgents.length) setSelectedAgent(visibleAgents[0]);
-  }, [visibleAgents, selectedAgent]);
+
+    })();
+  }
 
   const agentContextById = useMemo<AgentContextByProvider>(() => ({
     claude: {
@@ -72,11 +80,19 @@ export default function AgentsSettingsTab({
     providerAuthStatus.opencode,
   ]);
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs2 = [selectedCategory, visibleCategories];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs2, setPreviousResetInputs2] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs2 === null || resetInputs2.some((value, index) => !Object.is(value, previousResetInputs2[index]))) {
+    setPreviousResetInputs2(resetInputs2);
+    (() => {
     if (!visibleCategories.includes(selectedCategory)) {
       setSelectedCategory(visibleCategories[0] ?? 'account');
     }
-  }, [selectedCategory, visibleCategories]);
+
+    })();
+  }
 
   if (!visibleAgents.length) return <p className="text-sm text-muted-foreground">{Object.values(providerAuthStatus).some(status => status.loading) ? "正在查询后端服务商…" : "此后端没有已安装的服务商。"}</p>;
 

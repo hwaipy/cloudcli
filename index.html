@@ -47,6 +47,27 @@
         #boot-track { background: #27272a; }
         #boot-status { color: #a1a1aa; }
       }
+      /* WebKit samples a full-width fixed background taller than 10px to decide
+         whether Home Screen apps need the iOS 27 progressive edge blur.
+         Empty text clipping keeps the sampling surface from painting over UI. */
+      .pwa-edge-surface { display: none; }
+      @media (display-mode: standalone) {
+        @supports (-webkit-touch-callout: none) and (-webkit-background-clip: text) {
+          .pwa-edge-surface {
+            display: block;
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 11px;
+            z-index: 2147483647;
+            pointer-events: none;
+            background-color: hsl(var(--background, 44 22% 96%));
+            -webkit-background-clip: text;
+            background-clip: text;
+          }
+        }
+      }
       @media (prefers-reduced-motion: reduce) {
         #boot-bar { transition: none; }
         #boot-track[data-indeterminate] #boot-bar { animation: none; width: 35%; }
@@ -54,16 +75,17 @@
     </style>
 
     <!-- PWA Manifest -->
-    <link rel="manifest" href="/manifest.json" crossorigin="use-credentials"  />
+    <link rel="manifest" href="%BASE_URL%manifest.json" crossorigin="use-credentials"  />
     
     <!-- iOS Safari PWA Meta Tags -->
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="Claude UI" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <!-- Let iOS choose its status bar; deprecated explicit styles can add an overlapping blur. -->
+    <meta name="apple-mobile-web-app-title" content="CloudCLI" />
     
     <!-- iOS Safari Icons -->
-    <link rel="apple-touch-icon" sizes="152x152" href="/icons/icon-152x152.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-192x192.png" />
+    <link rel="apple-touch-icon" sizes="152x152" href="%BASE_URL%icons/icon-152x152.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="%BASE_URL%icons/icon-192x192.png" />
     
     <!-- Theme Color -->
     <meta name="theme-color" content="#ffffff" />
@@ -73,6 +95,7 @@
     <meta name="format-detection" content="telephone=no" />
   </head>
   <body>
+    <div class="pwa-edge-surface" aria-hidden="true"></div>
     <div id="boot-screen" role="status" aria-live="polite">
       <div id="boot-content">
         <svg id="boot-logo" viewBox="0 0 32 32" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">

@@ -1,31 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, FileCode2, FileText, FileUp, FolderUp, Loader2, Plus, RefreshCw, Search, Upload, X } from 'lucide-react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useDropzone } from 'react-dropzone';
-import {
-  CheckCircle2,
-  FileCode2,
-  FileText,
-  FileUp,
-  FolderUp,
-  Loader2,
-  Plus,
-  RefreshCw,
-  Search,
-  Upload,
-  X,
-} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { cn } from '@/shared/utils';
-import {
-  Badge,
-  Button,
-  Dialog,
-  DialogContent,
-  DialogTitle,
-  Input,
-} from '@/shared/ui';
 import { useProviderSkills } from '@/modules/skills/hooks/useProviderSkills';
 import type { ProviderSkill, ProviderSkillCreateEntryPayload, SkillsProject, SkillsProvider, SkillsScope } from '@/shared/types';
+import { Badge, Button, Dialog, DialogContent, DialogTitle, Input } from '@/shared/ui';
+import { cn } from '@/shared/utils';
 
 type ProviderSkillsProps = {
   selectedProvider: SkillsProvider;
@@ -208,7 +189,13 @@ export default function ProviderSkills({ selectedProvider, currentProjects }: Pr
   const providerName = PROVIDER_NAMES[selectedProvider];
   const providerPath = selectedProvider === 'opencode' ? null : PROVIDER_SKILL_PATHS[selectedProvider];
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [selectedProvider];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     setQueuedFiles([]);
     setSubmitError(null);
     setIsSubmitting(false);
@@ -216,7 +203,9 @@ export default function ProviderSkills({ selectedProvider, currentProjects }: Pr
     setIsAddDialogOpen(false);
     setShowInstallPath(false);
     setJustInstalled(false);
-  }, [selectedProvider]);
+
+    })();
+  }
 
   const setFolderInputRef = useCallback((node: HTMLInputElement | null) => {
     folderInputRef.current = node;

@@ -1,11 +1,32 @@
 import { expect, test, vi } from 'vitest';
 
-import {
-  getHubRequestBackend,
-  getHubStorageKey,
-  registerHubResourceBackend,
-  withHubBackendUrl,
-} from '@/shared/utils';
+import { getHubRequestBackend, getHubStorageKey, registerHubResourceBackend, withHubBackendUrl } from '@/shared/utils';
+
+test('folder browsing and project creation send the root Hub login to the selected backend', async () => {
+  const { api } = await import('@/shared/api');
+  const hubWindow = window as Window & { __CLOUDCLI_HUB__?: boolean };
+  hubWindow.__CLOUDCLI_HUB__ = true;
+  localStorage.setItem('auth-token:hub', 'header.claims.signature');
+  const fetchMock = vi.fn(async (_url: string, _options: RequestInit) => new Response('{}'));
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    await api.browseFilesystem('~', 'trial-2');
+    await api.createFolder('/workspace/test', 'trial-2');
+    await api.createProject({ path: '/workspace/test' }, 'trial-2');
+    expect(fetchMock.mock.calls).toHaveLength(3);
+    for (const [url, options] of fetchMock.mock.calls) {
+      expect(url).toContain('hub_backend=trial-2');
+      expect(options.headers).toMatchObject({
+        Authorization: 'Bearer header.claims.signature',
+        'X-CloudCLI-Backend': 'trial-2',
+      });
+    }
+  } finally {
+    localStorage.removeItem('auth-token:hub');
+    delete hubWindow.__CLOUDCLI_HUB__;
+    vi.unstubAllGlobals();
+  }
+});
 
 test('Hub caches belong to one account and page selectors cannot select a workspace backend', () => {
   const hubWindow = window as Window & { __CLOUDCLI_BACKEND_ID__?: string };

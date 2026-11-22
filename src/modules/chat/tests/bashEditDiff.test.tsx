@@ -5,7 +5,7 @@ import '@/modules/i18n';
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { ToolRenderer } from '@/modules/chat/tools/ToolRenderer';
-import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
+import { UiPreferencesProvider } from '@/shared/context/UiPreferencesProvider';
 import type { NormalizedMessage } from '@/shared/types';
 
 // `toolUseResult` values recorded by Claude Code 2.1.280 with

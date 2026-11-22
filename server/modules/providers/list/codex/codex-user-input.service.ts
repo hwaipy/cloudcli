@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
 import { createNotificationEvent, notifyUserIfEnabled } from '@/modules/notifications/index.js';
-
 import { createNormalizedMessage } from '@/shared/index.js';
 import type { AnyRecord, ProviderPermissionDecision, ProviderRuntimeWriter } from '@/shared/index.js';
 

@@ -62,6 +62,7 @@ export function useGitSettings() {
   }, [gitEmail, gitName]);
 
   useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- Hydrate Git settings from the selected backend when this editor mounts.
     void loadGitConfig();
   }, [loadGitConfig]);
 

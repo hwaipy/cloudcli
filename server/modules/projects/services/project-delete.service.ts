@@ -3,6 +3,8 @@ import path from 'node:path';
 
 import { removeProjectIsolation } from '@/modules/project-isolation/index.js';
 import { projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { broadcastProjectListStateChanged } from '@/modules/websocket/index.js';
+import type { SessionListState } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 function uniqueJsonlPathsFromSessions(
@@ -101,4 +103,12 @@ export function restoreArchivedProject(projectId: string): void {
   }
 
   projectsDb.updateProjectIsArchivedById(projectId, false);
+}
+
+/** Projects routes move complete folders without touching files or provider runtime state. */
+export function moveProjectListState(projectId: string, state: SessionListState): void {
+  const row = projectsDb.getProjectById(projectId);
+  if (!row) throw new AppError('Project not found', { code: 'PROJECT_NOT_FOUND', statusCode: 404 });
+  projectsDb.updateProjectListState(projectId, state);
+  broadcastProjectListStateChanged(projectId, row.owner_user_id ?? null, state);
 }

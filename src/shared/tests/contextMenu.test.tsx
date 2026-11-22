@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
-import { ContextMenuProvider, useAppContextMenu } from '@/shared/ui/ContextMenu';
+import { useAppContextMenu } from '@/shared/ui/ContextMenu';
+import { ContextMenuProvider } from '@/shared/ui/ContextMenuProvider';
 
 const writeText = vi.fn(async (_text: string) => {});
 const readText = vi.fn(async () => 'pasted');

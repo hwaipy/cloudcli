@@ -1,7 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useEffect, useRef } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 
-import type { ServerEvent,MarkSessionIdle,MarkSessionProcessing,PendingPermissionRequest,ProjectSession,LLMProvider,NormalizedMessage,GetSessionActivity,MarkSessionBackground } from '@/shared/types';
+import type { ServerEvent, MarkSessionIdle, MarkSessionProcessing, PendingPermissionRequest, ProjectSession, LLMProvider, NormalizedMessage, GetSessionActivity, MarkSessionBackground } from '@/shared/types';
 import { showCompletionTitleIndicator } from '@/modules/chat/utils/pageTitleNotification';
 import { isChatSendResultOwned, isStorableChatMessage, playChatCompletionSound, playNotificationSound } from '@/shared/utils';
 import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
@@ -18,6 +18,8 @@ const hasActionablePermissionRequests = (requests: Array<{ toolName?: unknown }>
 
 type UseChatRealtimeHandlersArgs = {
   isActive: boolean;
+  /** Hidden retained views must not process the same global events twice. */
+  enabled?: boolean;
   subscribe: (listener: (event: ServerEvent) => void) => () => void;
   provider: LLMProvider;
   selectedSession: ProjectSession | null;
@@ -61,6 +63,7 @@ type UseChatRealtimeHandlersArgs = {
  */
 export function useChatRealtimeHandlers({
   isActive,
+  enabled = true,
   subscribe,
   provider,
   selectedSession,
@@ -85,11 +88,11 @@ export function useChatRealtimeHandlers({
   // so a fast `chat_subscribed` ack is matched against the current view, not
   // the previous render's closed-over selection.
   const activeViewSessionIdRef = useRef<string | null>(selectedSession?.id || currentSessionId || null);
-  activeViewSessionIdRef.current = selectedSession?.id || currentSessionId || null;
+  useLayoutEffect(() => { activeViewSessionIdRef.current = selectedSession?.id || currentSessionId || null; }, [selectedSession?.id, currentSessionId]);
   // Current run ordering is separate from message text and protects queue handoffs.
   const newestRunRef = useRef(new Map<string, { id: string; startedAt: number }>());
   const isActiveRef = useRef(isActive);
-  isActiveRef.current = isActive;
+  useLayoutEffect(() => { isActiveRef.current = isActive; }, [isActive]);
 
   // Keep the latest pending-permission snapshot available to the websocket
   // listener so back-to-back permission events can dedupe and re-arm the
@@ -101,6 +104,7 @@ export function useChatRealtimeHandlers({
   }, [pendingPermissionRequests]);
 
   useEffect(() => {
+    if(!enabled)return;
     // What a session that has finished responding is left with: the tasks it
     // launched that are still running, or nothing, which marks it idle. The
     // store's records are what the transcript's cards fold their live status
@@ -476,6 +480,7 @@ export function useChatRealtimeHandlers({
 
     return subscribe(handleEvent);
   }, [
+    enabled,
     subscribe,
     provider,
     selectedSession,

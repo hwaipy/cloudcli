@@ -21,10 +21,22 @@
     "opencode": "OpenCode"
   },
   "codex": {
-    "updates": "Progress updates",
-    "update": "Update",
-    "finalAnswer": "Final answer",
-    "workedFor": "Worked for {{duration}}"
+    "permissionMode": "Permission Mode",
+    "modes": {
+      "default": "Default Mode",
+      "auto": "Auto Mode",
+      "acceptEdits": "Accept Edits",
+      "bypassPermissions": "Bypass Permissions",
+      "plan": "Plan Mode"
+    },
+    "descriptions": {
+      "default": "Only trusted commands (ls, cat, grep, git status, etc.) run automatically. Other commands are skipped. Can write to workspace.",
+      "auto": "A model classifier decides per tool call whether to approve or deny. Hands-off, but safer than Bypass — denials still happen.",
+      "acceptEdits": "All commands run automatically within the workspace. Full auto mode with sandboxed execution.",
+      "bypassPermissions": "Full system access with no restrictions. All commands run automatically with full disk and network access. Use with caution.",
+      "plan": "Planning mode - no commands are executed"
+    },
+    "technicalDetails": "Technical details"
   },
   "tools": {
     "settings": "Tool Settings",
@@ -112,24 +124,6 @@
   },
   "usageLimit": {
     "resetAt": "Claude usage limit reached. Your limit will reset at **{{time}} {{timezone}}** - {{date}}"
-  },
-  "codex": {
-    "permissionMode": "Permission Mode",
-    "modes": {
-      "default": "Default Mode",
-      "auto": "Auto Mode",
-      "acceptEdits": "Accept Edits",
-      "bypassPermissions": "Bypass Permissions",
-      "plan": "Plan Mode"
-    },
-    "descriptions": {
-      "default": "Only trusted commands (ls, cat, grep, git status, etc.) run automatically. Other commands are skipped. Can write to workspace.",
-      "auto": "A model classifier decides per tool call whether to approve or deny. Hands-off, but safer than Bypass — denials still happen.",
-      "acceptEdits": "All commands run automatically within the workspace. Full auto mode with sandboxed execution.",
-      "bypassPermissions": "Full system access with no restrictions. All commands run automatically with full disk and network access. Use with caution.",
-      "plan": "Planning mode - no commands are executed"
-    },
-    "technicalDetails": "Technical details"
   },
   "voice": {
     "input": "Voice input",
@@ -320,6 +314,8 @@
     "nextTaskPrompt": "Start the next task"
   },
   "message": {
+    "unknownSender": "Unknown sender",
+    "assistantSender": "Assistant",
     "expandCode": "Show code",
     "collapseCode": "Hide code",
     "expandContent": "Show more",
@@ -445,5 +441,36 @@
     "customModelsOnlyHint": "Hide the built-in {{provider}} models from every model picker and make your first model the default. Built-in models stay listed until you add a model.",
     "builtInModelsHidden": "Hidden from model pickers while “Use only my models” is on.",
     "customModelsOnlyFailed": "Unable to change this setting."
+  },
+  "historyTools": {
+    "loading": "Loading…",
+    "retry": "Retry",
+    "failed": "Could not load details",
+    "earlier": "Load earlier tools",
+    "more": "Load more tools",
+    "error": "Error",
+    "separator": ", ",
+    "summaryItem": "{{name}} ×{{count}}",
+    "categories": {
+      "file_edit": "File edits",
+      "file_read": "File reads",
+      "script": "Scripts",
+      "file_search": "File searches",
+      "web": "Web requests",
+      "other": "Other tools"
+    }
+  },
+  "historyLoad": {
+    "reading": "Reading conversation history…",
+    "indexing": "Indexing tool calls…",
+    "downloading": "Downloading conversation…",
+    "rendering": "Preparing the conversation…",
+    "ready": "Loaded"
+  },
+  "turnNavigation": {
+    "label": "Browse conversation turns",
+    "attachment": "Attachment message",
+    "preview": "Turn {{index}} of {{total}}: {{summary}}",
+    "position": "Turn {{index}} of {{total}}"
   }
 }

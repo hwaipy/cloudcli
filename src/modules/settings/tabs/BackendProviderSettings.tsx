@@ -3,9 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useBackendApi } from '@/shared/context/BackendApiContext';
 import { hydrateUserPreferences } from '@/shared/userSettings';
 import { readApiJson } from '@/shared/api';
-import type { AgentSettingsProject, ClaudePermissionsState, CodexPermissionMode, CursorPermissionsState } from '@/shared/types';
+import type { AgentSettingsProject, ClaudePermissionsState, CodexPermissionMode, CursorPermissionsState, AgentProvider } from '@/shared/types';
 import { useProviderAuthStatus, ProviderLoginModal } from '@/modules/provider-auth';
-import type { AgentProvider } from '@/shared/types';
 import AgentsSettingsTab from '@/modules/settings/tabs/agents-settings/AgentsSettingsTab';
 
 /** One backend's provider configuration, mounted independently when its management tab is selected. */
@@ -36,7 +35,7 @@ export default function BackendProviderSettings() {
       } catch { if(active) setError(true); }
     })();
     return () => { active = false; };
-  }, [api, refreshProviderAuthStatuses]);
+  }, [api, refreshProviderAuthStatuses, backendId]);
   // Serialize preference merges so rapid edits do not overwrite earlier saves.
   const writes = useRef(Promise.resolve());
   const persist = async (key: string, value: unknown) => {

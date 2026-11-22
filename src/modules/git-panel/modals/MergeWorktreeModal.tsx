@@ -58,6 +58,7 @@ export default function MergeWorktreeModal({
     // Same worktree after the locale changed: refresh the untouched default
     // message so the submitted merge uses the active language.
     if (!messageEdited) {
+      // eslint-disable-next-line react/set-state-in-effect -- Synchronize an untouched generated message with external worktree and locale changes.
       setMessage(defaultMessage(worktree.branch, squash));
     }
   }, [worktree, i18n.language, squash, messageEdited, defaultMessage]);

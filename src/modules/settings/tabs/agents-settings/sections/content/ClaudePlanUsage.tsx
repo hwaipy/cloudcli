@@ -13,7 +13,7 @@ type ClaudeUsage = {
 };
 
 /** BackendPlanUsageTab uses this panel for one explicitly routed backend’s official Claude quota. */
-export function ClaudePlanUsage({ backendId }: { backendId: string }) {
+function ClaudePlanUsageContent({ backendId }: { backendId: string }) {
   const { t, i18n } = useTranslation('chat');
   // Keep the last good snapshot visible when a subsequent request fails.
   const [usage, setUsage] = useState<ClaudeUsage | null>(null);
@@ -21,8 +21,6 @@ export function ClaudePlanUsage({ backendId }: { backendId: string }) {
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    setUsage(null);
-    setError(null);
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       try {
@@ -56,4 +54,9 @@ export function ClaudePlanUsage({ backendId }: { backendId: string }) {
       {usage && <p className="text-xs text-muted-foreground">{t('usage.checkedAt', { defaultValue: 'Checked' })}: {formatDateTime24(usage.fetchedAt, { timeStyle: 'short' }, i18n.language)}{error ? ` · ${t('usage.refreshFailed', { defaultValue: 'Refresh failed' })}` : ''}</p>}
     </section>
   );
+}
+
+/** BackendPlanUsageTab keeps quota snapshots isolated when changing backend tabs. */
+export function ClaudePlanUsage({ backendId }: { backendId: string }) {
+  return <ClaudePlanUsageContent key={backendId} backendId={backendId} />;
 }

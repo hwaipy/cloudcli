@@ -4,7 +4,7 @@ import { ChevronDown, Loader2, type LucideIcon } from 'lucide-react';
 
 import { cn } from '@/shared/utils';
 import type { ActionMenuItem } from '@/shared/types';
-import { Button } from '@/shared/ui/Button';
+import { Button } from '@/shared/ui/ButtonView';
 
 type ButtonVariant = 'default' | 'destructive' | 'outline' | 'secondary' | 'ghost' | 'link';
 type ButtonSize = 'default' | 'sm' | 'lg' | 'icon';

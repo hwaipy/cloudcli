@@ -146,7 +146,7 @@ test('a direct send cannot overtake an earlier queued turn', async () => {
       && frame.clientMessageId === 'later-send'));
     assert.deepEqual(runs, [], 'the later direct send is not dispatched');
     assert.deepEqual(
-      (sessionDraftsDb.getDrafts(1)[0]?.queuedMessage as Array<{ content: string }>).map((item) => item.content),
+      (sessionDraftsDb.getDrafts(1)[0]!.queuedMessage as Array<{ content: string }>).map((item) => item.content),
       ['queued first'],
     );
     assert.equal(chatRunRegistry.getRun(SESSION_ID), undefined);
@@ -268,6 +268,40 @@ test('steering a live Codex turn acknowledges and publishes the accepted text', 
   });
 });
 
+test('trial sharing lets a second account subscribe and send in an existing session', async () => {
+  await withIsolatedDatabase(async () => {
+    const previous = process.env.CLOUDCLI_SHARE_SESSIONS;
+    process.env.CLOUDCLI_SHARE_SESSIONS = 'true';
+    const tab = createFakeSocket();
+    try {
+      const userId = Number(userDb.createUser('collaborator', 'test-hash').id);
+      const runtime = {
+        hasRuntime: () => true,
+        hasBackgroundWork: () => false,
+        getPendingApprovalsForSession: () => [],
+        run: async (_provider: string, _command: string, _options: unknown, writer: { send: (message: unknown) => void }) => {
+          writer.send({ kind: 'complete', provider: 'claude', sessionId: SESSION_ID, exitCode: 0 });
+        },
+      } as never;
+      handleChatConnection(tab as never, { user: { id: userId } } as never, { runtime });
+      tab.emit('message', JSON.stringify({ type: 'chat.subscribe', sessions: [{ sessionId: SESSION_ID }] }));
+      await settle();
+      assert.equal(tab.frames[0]?.kind, 'chat_subscribed');
+      tab.emit('message', JSON.stringify({ type: 'chat.send', sessionId: SESSION_ID, content: 'shared', clientMessageId: 'shared-send' }));
+      await settle();
+      assert.ok(tab.frames.some((frame) => frame.kind === 'chat_send_accepted'));
+      assert.ok(tab.frames.some((frame) => frame.kind === 'complete'));
+      assert.deepEqual(tab.frames.find((frame) => frame.role === 'user')?.sender, {
+        userId: String(userId), username: 'collaborator',
+      });
+    } finally {
+      tab.emit('close');
+      if (previous === undefined) delete process.env.CLOUDCLI_SHARE_SESSIONS;
+      else process.env.CLOUDCLI_SHARE_SESSIONS = previous;
+    }
+  });
+});
+
 test('steering a queued turn takes exactly that item and restores it when refused', async () => {
   await withIsolatedDatabase(async () => {
     const first = sessionDraftsDb.appendQueuedMessage(1, SESSION_ID, { content: 'first', attachments: [] });
@@ -287,14 +321,14 @@ test('steering a queued turn takes exactly that item and restores it when refuse
     await settle();
     assert.deepEqual(calls, ['second']);
     assert.ok(tab.frames.some((frame) => frame.kind === 'protocol_error' && frame.clientMessageId === 'refuse'));
-    assert.deepEqual((sessionDraftsDb.getDrafts(1)[0]?.queuedMessage as Array<{ content: string }>).map((item) => item.content), ['first', 'second']);
+    assert.deepEqual((sessionDraftsDb.getDrafts(1)[0]!.queuedMessage as Array<{ content: string }>).map((item) => item.content), ['first', 'second']);
 
     accept = true;
     tab.emit('message', JSON.stringify({ type: 'chat.steer', sessionId: SESSION_ID, clientMessageId: 'accept', queuedMessageId: first.queuedMessage.id }));
     await settle();
     assert.deepEqual(calls, ['second', 'first']);
     assert.ok(tab.frames.some((frame) => frame.kind === 'chat_steer_accepted' && frame.clientMessageId === 'accept'));
-    assert.deepEqual((sessionDraftsDb.getDrafts(1)[0]?.queuedMessage as Array<{ content: string }>).map((item) => item.content), ['second']);
+    assert.deepEqual((sessionDraftsDb.getDrafts(1)[0]!.queuedMessage as Array<{ content: string }>).map((item) => item.content), ['second']);
   });
 });
 
@@ -313,7 +347,8 @@ test('an idle session still replays a Codex question and accepts its answer with
     await settle();
     const ack = socket.frames.find((frame) => frame.kind === 'chat_subscribed');
     assert.equal(ack?.isProcessing, false);
-    assert.equal((ack?.pendingPermissions as unknown[]).length, 1);
+    assert.ok(ack);
+    assert.equal((ack.pendingPermissions as unknown[]).length, 1);
     socket.emit('message', JSON.stringify({ type: 'chat.permission-response', sessionId: 'not-owned', requestId: 'codex-question-pending', allow: true }));
     await settle();
     assert.equal(decisions.length, 0);

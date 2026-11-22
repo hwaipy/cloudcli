@@ -1,9 +1,10 @@
 import path from 'node:path';
 
-import { projectsDb, sessionsDb } from '@/modules/database/index.js';
+import type { SessionListState,SessionUpsertedEvent } from '@/shared/types.js';
+import { sessionOwnerScope } from '@/modules/access/index.js';
+import { projectsDb,sessionsDb } from '@/modules/database/index.js';
 import { generateDisplayName } from '@/modules/projects/index.js';
-import { clientUserIds, connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
-import type { SessionUpsertedEvent } from '@/shared/types.js';
+import { clientUserIds,connectedClients,WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 
 /**
  * The single producer of the `session_upserted` delta.
@@ -27,12 +28,13 @@ async function buildSessionUpsertedEvent(
   // existed — both lookups land on the same row anyway.
   const row = sessionsDb.getSessionByProviderSessionId(sessionIdOrProviderSessionId)
     ?? sessionsDb.getSessionById(sessionIdOrProviderSessionId);
-  if (!row || row.isArchived) {
+  if (!row || row.isArchived || row.isStashed) {
     return null;
   }
 
   const projectPath = row.project_path;
   const project = projectPath ? projectsDb.getProjectPath(projectPath) : null;
+  if (project?.isArchived || project?.isStashed) return null;
   const displayName = project?.custom_project_name?.trim()
     ? project.custom_project_name
     : await generateDisplayName(path.basename(projectPath ?? '') || (projectPath ?? ''), projectPath);
@@ -70,9 +72,11 @@ function sendToConnectedClients(payloads: Array<{ payload: string; ownerUserId: 
   }
 
   connectedClients.forEach((client) => {
-    if (client.readyState === WS_OPEN_STATE) {
+    const userId = clientUserIds.get(client);
+    if (client.readyState === WS_OPEN_STATE && userId !== undefined) {
+      const ownerScope = sessionOwnerScope(userId);
       for (const { payload, ownerUserId } of payloads) {
-        if (ownerUserId !== null && clientUserIds.get(client) === ownerUserId) client.send(payload);
+        if (ownerScope === undefined || ownerUserId === ownerScope) client.send(payload);
       }
     }
   });
@@ -107,3 +111,14 @@ export async function broadcastSessionUpsertedBatch(
 
 /** @internal Exported for the broadcast tests, which assert the payload shape directly. */
 export { buildSessionUpsertedEvent };
+
+/** Providers notifies authorized viewers after an explicit sidebar filing change. */
+export function broadcastSessionListStateChanged(sessionId: string, state: SessionListState): void {
+  const row=sessionsDb.getSessionById(sessionId);if(!row)return;
+  sendToConnectedClients([{ownerUserId:row.owner_user_id??null,payload:JSON.stringify({kind:'session_list_state_changed',sessionId,state,timestamp:new Date().toISOString()})}]);
+}
+
+/** Projects notifies all authorized clients even when a moved folder has no sessions. */
+export function broadcastProjectListStateChanged(projectId: string, ownerUserId: number | null, state: SessionListState): void {
+  sendToConnectedClients([{ ownerUserId, payload: JSON.stringify({ kind: 'project_list_state_changed', projectId, state, timestamp: new Date().toISOString() }) }]);
+}

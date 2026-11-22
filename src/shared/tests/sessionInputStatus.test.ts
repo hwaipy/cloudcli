@@ -1,5 +1,6 @@
 import { act, renderHook, cleanup } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
+
 import { receiveSessionInputEvent, reconcileSessionInputStatus, scopeSessionInputStatus, useSessionNeedsInput } from '@/shared/context/SessionInputStatus';
 afterEach(() => { cleanup(); scopeSessionInputStatus(''); vi.useRealTimers(); sessionStorage.clear(); });
 test('async question badge clears only on the matching user reply, survives reload scope, and isolates accounts', () => {

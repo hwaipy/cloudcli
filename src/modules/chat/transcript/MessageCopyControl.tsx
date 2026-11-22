@@ -107,10 +107,18 @@ const MessageCopyControl = ({
     return convertMarkdownToPlainText(content);
   }, [content, selectedFormat]);
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [defaultFormat];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     setSelectedFormat(defaultFormat);
     setIsDropdownOpen(false);
-  }, [defaultFormat]);
+
+    })();
+  }
 
   useEffect(() => {
     if (!isDropdownOpen) return;

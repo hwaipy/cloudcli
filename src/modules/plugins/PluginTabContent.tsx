@@ -76,6 +76,7 @@ export default function PluginTabContent({
   useEffect(() => {
     // Drop any previous plugin's error before this load attempt starts, so a
     // stale overlay never covers a different (or successfully loaded) plugin.
+    // eslint-disable-next-line react/set-state-in-effect -- The iframe readiness lifecycle owns its loading/reset state and cleanup.
     setLoadError(null);
     if (!containerRef.current || !plugin?.enabled) return;
 

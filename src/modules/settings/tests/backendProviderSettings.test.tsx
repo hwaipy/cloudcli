@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, test, vi } from 'vitest';
 
-import { BackendApiProvider } from '@/shared/context/BackendApiContext';
+import { BackendApiProvider } from '@/shared/context/BackendApiProvider';
 import BackendProviderSettings from '@/modules/settings/tabs/BackendProviderSettings';
 import { resetUserPreferences } from '@/shared/userSettings';
 

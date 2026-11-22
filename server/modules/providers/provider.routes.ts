@@ -1,6 +1,9 @@
-import express, { type Request, type Response } from 'express';
-import { requireOwnedProjectPath, requireOwnedSession, requireUserId } from '@/modules/access/index.js';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 
+import express, { type Request, type Response } from 'express';
+
+import { requireAccessibleSession, requireOwnedProjectPath, requireUserId, sessionOwnerScope } from '@/modules/access/index.js';
 import { providerAuthService } from '@/modules/providers/services/provider-auth.service.js';
 import { claudeSettingsPermissionsService } from '@/modules/providers/services/claude-settings-permissions.service.js';
 import { providerAvailableModelsService } from '@/modules/providers/services/provider-available-models.service.js';
@@ -27,10 +30,11 @@ import type {
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
 const router = express.Router();
+const gzipResponse = promisify(gzip);
 
 router.param('sessionId', (req, _res, next, sessionId) => {
   try {
-    requireOwnedSession(requireUserId(req), String(sessionId));
+    requireAccessibleSession(requireUserId(req), String(sessionId));
     next();
   } catch (error) { next(error); }
 });
@@ -966,7 +970,7 @@ router.post(
 router.get(
   '/sessions/running',
   asyncHandler(async (req: Request, res: Response) => {
-    const sessions = await sessionsService.listRunningSessions(requireUserId(req));
+    const sessions = await sessionsService.listRunningSessions(sessionOwnerScope(requireUserId(req)));
     res.json(createApiSuccessResponse({ sessions }));
   }),
 );
@@ -976,15 +980,24 @@ router.get(
   asyncHandler(async (req: Request, res: Response) => {
     const limit = parseBoundedIntegerQuery(req.query.limit, 'limit', 40, 1, 100);
     const offset = parseBoundedIntegerQuery(req.query.offset, 'offset', 0, 0);
-    const page = sessionsService.listRecentSessions(limit, offset, requireUserId(req));
+    const page = sessionsService.listRecentSessions(limit, offset, sessionOwnerScope(requireUserId(req)));
     res.json(createApiSuccessResponse(page));
   }),
 );
 
+router.get('/sessions/stashed', asyncHandler(async (req: Request,res:Response)=>{
+  res.json(createApiSuccessResponse({sessions:sessionsService.listArchivedSessions(sessionOwnerScope(requireUserId(req)),'stashed')}));
+}));
+router.post('/sessions/:sessionId/list-state',asyncHandler(async(req:Request,res:Response)=>{
+  const state=req.body?.state;
+  if(!['project','stashed','archived'].includes(state))throw new AppError('Invalid session list state.',{code:'INVALID_SESSION_STATE',statusCode:400});
+  res.json(createApiSuccessResponse(sessionsService.setSessionListState(parseSessionId(req.params.sessionId),state)));
+}));
+
 router.get(
   '/sessions/archived',
   asyncHandler(async (req: Request, res: Response) => {
-    const sessions = sessionsService.listArchivedSessions(requireUserId(req));
+    const sessions = sessionsService.listArchivedSessions(sessionOwnerScope(requireUserId(req)));
     res.json(createApiSuccessResponse({ sessions }));
   }),
 );
@@ -1067,13 +1080,49 @@ router.get(
     const limit = parseBoundedIntegerQuery(req.query.limit, 'limit', null, 0);
     const offset = parseBoundedIntegerQuery(req.query.offset, 'offset', 0, 0);
 
-    const result = await sessionsService.fetchHistory(sessionId, {
-      limit,
-      offset,
-    });
+    res.setHeader('Cache-Control','private, no-store');
+    const result = req.query.view === 'outline'
+      ? await sessionsService.fetchOutline(sessionId)
+      : await sessionsService.fetchHistory(sessionId, {limit,offset});
+    res.vary('Accept-Encoding');
+    if (req.query.view === 'outline') {
+      const bytes=Buffer.from(JSON.stringify(createApiSuccessResponse(result)));
+      // Fetch exposes decoded bytes, so Content-Length of a gzip response is
+      // unsuitable for a download percentage. Supply the decoded JSON size.
+      res.setHeader('X-History-Bytes',String(bytes.length));
+      if(req.acceptsEncodings('gzip')){res.setHeader('Content-Encoding','gzip');res.type('application/json').send(await gzipResponse(bytes));}
+      else res.type('application/json').send(bytes);
+      return;
+    }
     res.json(createApiSuccessResponse(result));
   }),
 );
+
+router.get('/sessions/:sessionId/history-progress', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control','private, no-store');
+  res.json(createApiSuccessResponse(sessionsService.historyProgress(parseSessionId(req.params.sessionId))));
+});
+
+// router.param('sessionId') checks access for every layer, including blobs.
+router.get('/sessions/:sessionId/history/:revision/groups/:groupId', asyncHandler(async (req: Request, res: Response) => {
+  const offset = parseBoundedIntegerQuery(req.query.offset, 'offset', 0, 0);
+  res.setHeader('Cache-Control','private, no-store');
+  res.json(createApiSuccessResponse(await sessionsService.fetchHistoryCalls(parseSessionId(req.params.sessionId),String(req.params.revision),String(req.params.groupId),offset,typeof req.query.at === 'string' ? req.query.at : undefined)));
+}));
+router.post('/sessions/:sessionId/history/:revision/live-calls', asyncHandler(async(req:Request,res:Response)=>{
+  const ids=(req.body as {ids?:unknown})?.ids;
+  if(!Array.isArray(ids)||!ids.every((id):id is string=>typeof id==='string'))throw new AppError('Tool ids must be an array of strings.',{code:'INVALID_TOOL_IDS',statusCode:400});
+  res.setHeader('Cache-Control','private, no-store');
+  res.json(createApiSuccessResponse(await sessionsService.fetchLiveHistoryCalls(parseSessionId(req.params.sessionId),String(req.params.revision),ids)));
+}));
+router.get('/sessions/:sessionId/history/:revision/tools/:toolId', asyncHandler(async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control','private, no-store');
+  res.json(createApiSuccessResponse(await sessionsService.fetchHistoryDetail(parseSessionId(req.params.sessionId),String(req.params.revision),String(req.params.toolId))));
+}));
+router.get('/sessions/:sessionId/history/:revision/assets/:assetId', asyncHandler(async (req: Request, res: Response) => {
+  const asset = await sessionsService.fetchHistoryAsset(parseSessionId(req.params.sessionId),String(req.params.revision),String(req.params.assetId));
+  res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');res.type(asset.mime).send(asset.body);
+}));
 
 /**
  * One workflow agent's timeline, read on demand when its row in the workflow
@@ -1094,6 +1143,7 @@ router.get(
 router.get('/search/sessions', asyncHandler(async (req: Request, res: Response) => {
   const query = parseSessionSearchQuery(req.query.q);
   const limit = parseSessionSearchLimit(req.query.limit);
+  const ownerUserId = sessionOwnerScope(requireUserId(req));
 
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
@@ -1113,7 +1163,7 @@ router.get('/search/sessions', asyncHandler(async (req: Request, res: Response) 
     await sessionConversationsSearchService.search({
       query,
       limit,
-      ownerUserId: requireUserId(req),
+      ownerUserId,
       signal: abortController.signal,
       onTitleResults: (titleResults) => {
         if (!closed) {

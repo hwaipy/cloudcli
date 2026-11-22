@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+
 import { startIsolationEgress } from '../egress-proxy.service.js';
 
 test('explicit upstream pins public targets, preserves tunnel bytes and never receives private targets', async (t) => {

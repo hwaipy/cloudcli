@@ -3,12 +3,11 @@ import ReactMarkdown from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-
 import rehypeKatex from 'rehype-katex';
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { useTranslation } from 'react-i18next';
-import { remarkCodexFileCitations } from '@/modules/chat/utils/remarkCodexFileCitations';
 
+import { remarkCodexFileCitations } from '@/modules/chat/utils/remarkCodexFileCitations';
 import { MermaidDiagram } from '@/modules/code-editor';
 import { MarkdownImage } from '@/modules/chat/transcript/MarkdownImage';
 import { normalizeInlineCodeFences } from '@/modules/chat/utils/chatFormatting';
@@ -30,6 +29,14 @@ type MarkdownProps = {
 // everything else is treated as a workspace file reference.
 const isExternalHref = (href?: string): boolean =>
   !!href && (/^(https?:|mailto:|tel:|data:)/i.test(href) || href.startsWith('#'));
+
+// Markdown hrefs are URI-encoded by the parser, but editor operations need a
+// filesystem path. Decode only hrefs once; citation metadata and link text are
+// already literal paths and may legitimately contain strings such as "%20".
+function decodeFileHref(href: string): string {
+  try { return decodeURIComponent(href); }
+  catch { return href; }
+}
 
 // Read the trailing `:line` / `:line:col` suffix so the editor can reveal it.
 // Both this and stripLineSuffix are anchored at the end, so callers pass an
@@ -296,7 +303,7 @@ function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 
         // Prefer the href when it is a real path; otherwise fall back to the
         // link text, since models often emit `[src/foo.ts]()` with an empty href.
         const linkText = childrenToText(linkChildren);
-        const fileRef = citationPath || (looksLikeFilePath(href) ? href : looksLikeFilePath(linkText) ? linkText : undefined);
+        const fileRef = citationPath || (looksLikeFilePath(href) ? decodeFileHref(href) : looksLikeFilePath(linkText) ? linkText : undefined);
 
         if (fileRef && !isExternalHref(href)) {
           return (

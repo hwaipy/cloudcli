@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 
 import '@/modules/i18n';
-import { PluginsProvider, usePlugins } from '@/modules/plugins/context/PluginsContext';
+import { usePlugins } from '@/modules/plugins/context/PluginsContext';
+import { PluginsProvider } from '@/modules/plugins/context/PluginsProvider';
 import PluginSettingsTab from '@/modules/plugins/PluginSettingsTab';
 import type { Plugin } from '@/shared/types';
 

@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
 import { WebSocket, WebSocketServer } from 'ws';
 
 import { closeConnection, getConnection, initializeDatabase, notificationChannelEndpointsDb, notificationPreferencesDb } from '@/modules/database/index.js';

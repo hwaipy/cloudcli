@@ -39,7 +39,7 @@ export type ProjectListItem = {
 };
 
 export type ArchivedProjectListItem = ProjectListItem & {
-  isArchived: true;
+  isArchived: boolean;
 };
 
 type ProgressUpdate = {
@@ -130,8 +130,8 @@ function mapSessionRowToSummary(row: SessionRepositoryRow): SessionSummary {
   };
 }
 
-function readProjectSessionsIncludingArchived(projectPath: string): ProjectSessionsPageResult {
-  const rows = sessionsDb.getSessionsByProjectPathIncludingArchived(projectPath) as SessionRepositoryRow[];
+function readProjectSessionsIncludingArchived(projectPath: string, state: 'archived' | 'stashed' = 'archived'): ProjectSessionsPageResult {
+  const rows = sessionsDb.getSessionsByProjectPathIncludingArchived(projectPath).filter(row => state !== 'stashed' || !row.isArchived);
 
   return {
     sessions: rows.map(mapSessionRowToSummary),
@@ -252,13 +252,13 @@ export async function getProjectsWithSessions(
  * conversation history in the archive view regardless of each session's flag.
  */
 export async function getArchivedProjectsWithSessions(
-  options: Pick<GetProjectsWithSessionsOptions, 'skipSynchronization' | 'ownerUserId'> = {},
+  options: Pick<GetProjectsWithSessionsOptions, 'skipSynchronization' | 'ownerUserId'> & { state?: 'archived' | 'stashed' } = {},
 ): Promise<ArchivedProjectListItem[]> {
   if (!options.skipSynchronization) {
     await sessionSynchronizerService.synchronizeSessions();
   }
 
-  const projectRows = projectsDb.getArchivedProjectPaths(options.ownerUserId) as Array<{
+  const projectRows = projectsDb.getArchivedProjectPaths(options.ownerUserId, options.state) as Array<{
     project_id: string;
     project_path: string;
     custom_project_name?: string | null;
@@ -274,7 +274,7 @@ export async function getArchivedProjectsWithSessions(
         ? row.custom_project_name
         : await generateDisplayName(path.basename(row.project_path) || row.project_path, row.project_path);
 
-    const sessionsPage = readProjectSessionsIncludingArchived(row.project_path);
+    const sessionsPage = readProjectSessionsIncludingArchived(row.project_path, options.state);
 
     archivedProjects.push({
       projectId: row.project_id,
@@ -283,7 +283,7 @@ export async function getArchivedProjectsWithSessions(
       fullPath: row.project_path,
       isStarred: Boolean(row.isStarred),
       strictFileIsolation: Boolean(row.strict_file_isolation),
-      isArchived: true,
+      isArchived: options.state !== 'stashed',
       sessions: sessionsPage.sessions,
       sessionMeta: {
         hasMore: sessionsPage.hasMore,

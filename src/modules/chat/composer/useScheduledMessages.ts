@@ -61,6 +61,7 @@ export function useScheduledMessages(
 
   useEffect(() => {
     activeSessionRef.current = sessionId;
+    // eslint-disable-next-line react/set-state-in-effect -- Initialize the session-scoped scheduled-message subscription and network snapshot.
     void refresh();
   }, [refresh, sessionId]);
 

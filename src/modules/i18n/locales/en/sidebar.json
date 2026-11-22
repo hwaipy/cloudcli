@@ -159,6 +159,9 @@
     "loadingMore": "Loading more..."
   },
   "deleteConfirmation": {
+    "permanentSessionWarning": "This permanently deletes the session and its history. This cannot be undone.",
+    "permanentSessionsWarning": "This permanently deletes the selected sessions and their histories. This cannot be undone.",
+    "permanentProjectWarning": "This permanently deletes the project record and all its session histories. Isolated containers and state volumes are also removed. This cannot be undone. The project source folder is preserved.",
     "deleteProject": "Remove Project",
     "deleteSession": "Delete Session",
     "confirmDelete": "What would you like to do with",

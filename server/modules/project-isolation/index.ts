@@ -6,6 +6,7 @@ export {
   ensureProjectContainer,
   isolatedCodexLaunch,
   isolatedShellLaunch,
+  isolatedGitLaunch,
   isolationStateRoot,
   isolatedCodexHomes,
   stageIsolationAttachments,

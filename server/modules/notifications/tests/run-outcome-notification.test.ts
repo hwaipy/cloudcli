@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
 import type { WebSocket } from 'ws';
 
 import { closeConnection, getConnection, initializeDatabase, notificationPreferencesDb } from '@/modules/database/index.js';

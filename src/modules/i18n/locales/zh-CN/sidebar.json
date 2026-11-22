@@ -150,6 +150,9 @@
     "projectsScanned_other": "{{count}} 个项目已扫描"
   },
   "deleteConfirmation": {
+    "permanentSessionWarning": "将永久删除此会话及其历史记录，无法撤销。",
+    "permanentSessionsWarning": "将永久删除所选会话及其历史记录，无法撤销。",
+    "permanentProjectWarning": "将永久删除项目记录及其全部会话历史，无法撤销。严格隔离项目的容器和状态卷也将移除；项目源文件夹会保留。",
     "deleteProject": "移除项目",
     "deleteSession": "删除会话",
     "confirmDelete": "您想如何处理",

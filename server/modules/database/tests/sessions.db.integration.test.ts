@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { chatMessageSendersDb, userDb } from '@/modules/database/index.js';
 import { closeConnection } from '@/modules/database/connection.js';
 import { initializeDatabase } from '@/modules/database/init-db.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
 import { sessionsDb } from '@/modules/database/repositories/sessions.db.js';
+import type { NormalizedMessage } from '@/shared/types.js';
 
 async function withIsolatedDatabase(runTest: () => void | Promise<void>): Promise<void> {
   const previousDatabasePath = process.env.DATABASE_PATH;
@@ -30,6 +32,34 @@ async function withIsolatedDatabase(runTest: () => void | Promise<void>): Promis
     await rm(tempDirectory, { recursive: true, force: true });
   }
 }
+
+test('history distinguishes two people who sent the same text and leaves ambiguous legacy rows unattributed', async () => {
+  await withIsolatedDatabase(() => {
+    const alice = userDb.getOrCreateHubUser('hub-id-alice', 'Alice');
+    const bob = userDb.getOrCreateHubUser('hub-id-bob', 'Bob');
+    sessionsDb.createAppSession('shared', 'codex', '/workspace/shared');
+    const base: NormalizedMessage = {
+      id: 'local-a', sessionId: 'shared', kind: 'text', role: 'user', provider: 'codex',
+      content: 'same input', timestamp: '2026-11-19T10:00:00.000Z',
+    };
+    const aliceSender = chatMessageSendersDb.getSender(Number(alice.id));
+    const bobSender = chatMessageSendersDb.getSender(Number(bob.id));
+    assert.deepEqual(aliceSender, { userId: 'hub-id-alice', username: 'Alice' });
+    assert.deepEqual(bobSender, { userId: 'hub-id-bob', username: 'Bob' });
+    chatMessageSendersDb.record({ ...base, sender: aliceSender });
+    chatMessageSendersDb.record({ ...base, sender: aliceSender, transcriptAnchorId: 'turn-a' });
+    chatMessageSendersDb.record({ ...base, id: 'local-b', sender: bobSender, transcriptAnchorId: 'turn-b' });
+    const history = chatMessageSendersDb.annotateHistory('shared', [
+      { ...base, id: 'history-a', transcriptAnchorId: 'turn-a' },
+      { ...base, id: 'history-b', transcriptAnchorId: 'turn-b' },
+      { ...base, id: 'untracked', transcriptAnchorId: 'different-turn' },
+    ]);
+    assert.deepEqual(history.map((message) => message.sender), [aliceSender, bobSender, undefined]);
+    chatMessageSendersDb.record({ ...base, id: 'untagged-a', sender: aliceSender });
+    chatMessageSendersDb.record({ ...base, id: 'untagged-b', sender: bobSender });
+    assert.equal(chatMessageSendersDb.annotateHistory('shared', [{ ...base, id: 'unknown' }])[0]?.sender, undefined);
+  });
+});
 
 test('session archive queries hide archived rows from active project views', async () => {
   await withIsolatedDatabase(() => {
@@ -202,4 +232,105 @@ test('AI title replacement is atomic, preserves a renamed row, and never recreat
     assert.equal(sessionsDb.getSessionById('auto-title')?.custom_name,'My custom title');
     assert.equal(sessionsDb.updateSessionCustomNameIfUnchanged('does-not-exist','Temporary','Generated'),false);
   });
+});
+
+test('unanchored Steer history can recover its recorded sender without accepting explicit anchor mismatches', async () => {
+  await withIsolatedDatabase(() => {
+    const user=userDb.getOrCreateHubUser('sender-test-one','SenderOne');
+    sessionsDb.createAppSession('sender-steer','codex','/workspace/sender');
+    const sender=chatMessageSendersDb.getSender(Number(user.id))!;
+    const recorded:NormalizedMessage={id:'steer-accepted',sessionId:'sender-steer',provider:'codex',kind:'text',role:'user',content:'follow up',timestamp:'2026-11-20T00:00:00Z',sender,transcriptAnchorId:'current-turn'};
+    chatMessageSendersDb.record(recorded);
+    const history:NormalizedMessage={...recorded,id:'native',timestamp:'2026-11-20T00:00:01Z',sender:undefined,transcriptAnchorId:undefined};
+    assert.equal(chatMessageSendersDb.annotateHistory('sender-steer',[history])[0].sender?.username,'SenderOne');
+    assert.equal(chatMessageSendersDb.annotateHistory('sender-steer',[{...history,transcriptAnchorId:'another-turn'}])[0].sender,undefined);
+  });
+});
+
+test('explicit three-way filing is exclusive, paginates correctly and survives provider updates', async () => {
+  await withIsolatedDatabase(() => {
+    const root='/workspace/filing';
+    sessionsDb.createSession('file-one','codex',root,'One','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+    sessionsDb.createSession('file-two','codex',root,'Two');
+    sessionsDb.updateSessionListState('file-one','stashed');
+    assert.equal(sessionsDb.countSessionsByProjectPath(root),1);
+    assert.deepEqual(sessionsDb.getStashedSessions().map(row=>row.session_id),['file-one']);
+    assert.equal(sessionsDb.getArchivedSessions().length,0);
+    sessionsDb.createSession('file-one','codex',root,'One updated','2026-01-01T00:00:00Z','2026-02-01T00:00:00Z');
+    assert.equal(sessionsDb.getSessionById('file-one')?.isStashed,1);
+    sessionsDb.updateSessionListState('file-one','archived');
+    sessionsDb.createSession('file-one','codex',root,'One updated again','2026-01-01T00:00:00Z','2026-03-01T00:00:00Z');
+    assert.equal(sessionsDb.getSessionById('file-one')?.isArchived,1);
+    assert.equal(sessionsDb.getStashedSessions().length,0);
+    sessionsDb.updateSessionListState('file-one','project');
+    assert.equal(sessionsDb.countSessionsByProjectPath(root),2);
+    assert.equal(sessionsDb.getArchivedSessions().length,0);
+  });
+});
+
+test('moving one child out of an archived project preserves its siblings in Archived',async()=>{
+ await withIsolatedDatabase(()=>{
+  const root='/workspace/archived-folder';sessionsDb.createSession('child-a','codex',root,'A');sessionsDb.createSession('child-b','codex',root,'B');
+  projectsDb.updateProjectIsArchived(root,true);
+  assert.equal(sessionsDb.getArchivedSessions().length,2);
+  sessionsDb.updateSessionListState('child-a','stashed');
+  assert.equal(Boolean(projectsDb.getProjectPath(root)?.isArchived),false);
+  assert.deepEqual(sessionsDb.getArchivedSessions().map(row=>row.session_id),['child-b']);
+  assert.deepEqual(sessionsDb.getStashedSessions().map(row=>row.session_id),['child-a']);
+ });
+});
+
+for (const source of ['project', 'stashed', 'archived'] as const) {
+  for (const destination of ['project', 'stashed', 'archived'] as const) {
+    test(`whole project filing ${source} -> ${destination} includes unloaded sessions and survives indexing`, async () => {
+      await withIsolatedDatabase(() => {
+        const root = '/workspace/whole-folder';
+        for (let i = 0; i < 26; i++) sessionsDb.createSession(`whole-${i}`, 'codex', root, `Session ${i}`);
+        const project = projectsDb.getProjectPath(root)!;
+        projectsDb.updateProjectListState(project.project_id, source);
+        projectsDb.updateProjectListState(project.project_id, destination);
+        assert.equal(projectsDb.getProjectPaths().some(row => row.project_id === project.project_id), destination === 'project');
+        assert.equal(projectsDb.getArchivedProjectPaths(undefined, 'stashed').length, destination === 'stashed' ? 1 : 0);
+        assert.equal(projectsDb.getArchivedProjectPaths().length, destination === 'archived' ? 1 : 0);
+        assert.equal(sessionsDb.getStashedSessions().length, destination === 'stashed' ? 26 : 0);
+        assert.equal(sessionsDb.getArchivedSessions().length, destination === 'archived' ? 26 : 0);
+        assert.equal(sessionsDb.getRecentSessionsPage(100, 0).total, destination === 'project' ? 26 : 0);
+        sessionsDb.createSession('whole-0', 'codex', root, 'Updated title', undefined, '2030-01-01T00:00:00Z');
+        assert.equal(sessionsDb.getSessionById('whole-0')?.isArchived, destination === 'archived' ? 1 : 0);
+        assert.equal(sessionsDb.getSessionById('whole-0')?.isStashed, destination === 'stashed' ? 1 : 0);
+        assert.equal(projectsDb.getProjectPaths().some(row => row.project_id === project.project_id), destination === 'project');
+        assert.equal(projectsDb.getProjectById(project.project_id)?.isArchived, destination === 'archived' ? 1 : 0);
+      });
+    });
+  }
+}
+
+test('empty projects move, and extracting a session from Stashed preserves siblings', async () => {
+  await withIsolatedDatabase(() => {
+    const empty = projectsDb.createProjectPath('/workspace/empty').project!;
+    projectsDb.updateProjectListState(empty.project_id, 'stashed');
+    assert.equal(projectsDb.getProjectPaths().length, 0);
+    assert.equal(projectsDb.getArchivedProjectPaths(undefined, 'stashed').length, 1);
+    const root = '/workspace/stashed-parent';
+    sessionsDb.createSession('stashed-a', 'codex', root, 'A');
+    sessionsDb.createSession('stashed-b', 'codex', root, 'B');
+    projectsDb.updateProjectListState(projectsDb.getProjectPath(root)!.project_id, 'stashed');
+    sessionsDb.updateSessionListState('stashed-a', 'project');
+    assert.deepEqual(sessionsDb.getStashedSessions().map(row => row.session_id), ['stashed-b']);
+    assert.equal(sessionsDb.getSessionById('stashed-a')?.isStashed, 0);
+    assert.equal(projectsDb.getProjectPath(root)?.isStashed, 0);
+  });
+});
+
+test('moving a stashed child to Archived does not resurrect an empty Active folder', async () => {
+ await withIsolatedDatabase(() => {
+  const root = '/workspace/no-ghost';
+  sessionsDb.createSession('ghost-a','codex',root,'A');
+  sessionsDb.createSession('ghost-b','codex',root,'B');
+  projectsDb.updateProjectListState(projectsDb.getProjectPath(root)!.project_id,'stashed');
+  sessionsDb.updateSessionListState('ghost-a','archived');
+  assert.equal(projectsDb.getProjectPaths().length,0);
+  assert.deepEqual(sessionsDb.getStashedSessions().map(row=>row.session_id),['ghost-b']);
+  assert.deepEqual(sessionsDb.getArchivedSessions().map(row=>row.session_id),['ghost-a']);
+ });
 });

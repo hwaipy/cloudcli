@@ -2,22 +2,22 @@ import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
-import { projectsDb, sessionsDb } from '@/modules/database/index.js';
-import { broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
-import { sessionAutoTitleService } from '@/modules/providers/services/session-auto-title.service.js';
-import { providerRegistry } from '@/modules/providers/provider.registry.js';
-import { providerCapabilitiesService } from '@/modules/providers/services/provider-capabilities.service.js';
-import { listBusyClaudeCliSessions } from '@/modules/providers/services/claude-cli-liveness.service.js';
-import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
-import type {
+import type { SessionListState,
   BackgroundTaskSummary,
   FetchHistoryOptions,
   FetchHistoryResult,
   LLMProvider,
   NormalizedMessage,
-  WorkflowAgentActivity,
-} from '@/shared/types.js';
-import { AppError, sliceTailPage } from '@/shared/utils.js';
+  WorkflowAgentActivity } from '@/shared/types.js';
+import { chatMessageSendersDb,projectsDb,sessionsDb } from '@/modules/database/index.js';
+import { providerRegistry } from '@/modules/providers/provider.registry.js';
+import { listBusyClaudeCliSessions } from '@/modules/providers/services/claude-cli-liveness.service.js';
+import { createLayeredHistoryService } from '@/modules/providers/services/layered-history.service.js';
+import { providerCapabilitiesService } from '@/modules/providers/services/provider-capabilities.service.js';
+import { sessionAutoTitleService } from '@/modules/providers/services/session-auto-title.service.js';
+import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
+import { broadcastSessionListStateChanged,broadcastSessionUpserted,chatRunRegistry,liveToolHistory } from '@/modules/websocket/index.js';
+import { AppError,sliceTailPage } from '@/shared/utils.js';
 
 /**
  * One session the running-sessions poll reports as busy.
@@ -147,7 +147,21 @@ function resolveProjectDisplayName(
  * class, keeping normalization/history call sites decoupled from implementation
  * file layout.
  */
+const layeredHistory = createLayeredHistoryService((sessionId): Promise<FetchHistoryResult> => { sessionHistoryCache.clear(sessionId); return sessionsService.fetchHistory(sessionId, {limit:null,offset:0}); }, undefined, sessionId => sessionHistoryCache.getGeneration(sessionId));
+
 export const sessionsService = {
+  /** Complete prose with on-demand, versioned tool and image payloads. */
+  async fetchOutline(sessionId: string): Promise<FetchHistoryResult> {
+    try {
+      const outline=await layeredHistory.outline(sessionId);
+      return {...outline,messages:chatMessageSendersDb.annotateHistory(sessionId,outline.messages)};
+    } finally { sessionHistoryCache.clear(sessionId); }
+  },
+  historyProgress(sessionId: string) { return layeredHistory.progress(sessionId); },
+  fetchHistoryCalls(sessionId: string, revision: string, groupId: string, offset: number, at?: string) { return layeredHistory.calls(sessionId,revision,groupId,offset,at); },
+  fetchHistoryDetail(sessionId: string, revision: string, id: string): Promise<NormalizedMessage> { return revision.startsWith('live_')?liveToolHistory.detail(sessionId,revision,id):layeredHistory.detail(sessionId,revision,id); },
+  async fetchLiveHistoryCalls(sessionId:string,revision:string,ids:string[]){return {calls:await liveToolHistory.headers(sessionId,revision,ids),total:ids.length,hasMore:false};},
+  fetchHistoryAsset(sessionId: string, revision: string, id: string) { return revision.startsWith('live_')?liveToolHistory.asset(sessionId,revision,id):layeredHistory.asset(sessionId,revision,id); },
   /**
    * Lists provider ids that can load session history and normalize live messages.
    */
@@ -386,6 +400,7 @@ export const sessionsService = {
       effort: source.effort,
       permissionMode: source.permission_mode,
     });
+    chatMessageSendersDb.copyAnchoredSenders(sessionId, forkSessionId);
 
     await broadcastSessionUpserted(forkSessionId);
 
@@ -569,7 +584,7 @@ export const sessionsService = {
 
     return {
       ...result,
-      messages: result.messages.map((message) => ({
+      messages: chatMessageSendersDb.annotateHistory(sessionId, result.messages).map((message) => ({
         ...message,
         sessionId,
       })),
@@ -651,8 +666,8 @@ export const sessionsService = {
    * Returns archived sessions with enough project metadata for the sidebar to
    * group, filter, open, and restore them without a per-row follow-up query.
    */
-  listArchivedSessions(ownerUserId?: number): ArchivedSessionListItem[] {
-    const archivedSessions = sessionsDb.getArchivedSessions(ownerUserId);
+  listArchivedSessions(ownerUserId?: number, state: 'archived'|'stashed'='archived'): ArchivedSessionListItem[] {
+    const archivedSessions = state==='stashed' ? sessionsDb.getStashedSessions(ownerUserId) : sessionsDb.getArchivedSessions(ownerUserId);
     const projectCache = new Map<string, ReturnType<typeof projectsDb.getProjectPath>>();
 
     return archivedSessions.map((session) => {
@@ -679,6 +694,16 @@ export const sessionsService = {
         isProjectArchived: Boolean(project?.isArchived),
       };
     });
+  },
+
+  /** Sidebar moves are metadata-only and preserve history, drafts and in-flight work. */
+  setSessionListState(sessionId: string, state: SessionListState): {sessionId:string;state:SessionListState} {
+    const row=sessionsDb.getSessionById(sessionId);
+    if(!row)throw new AppError('Session not found.',{code:'SESSION_NOT_FOUND',statusCode:404});
+    sessionsDb.updateSessionListState(sessionId,state);
+    broadcastSessionListStateChanged(sessionId,state);
+    if(state==='project')void broadcastSessionUpserted(sessionId);
+    return {sessionId,state};
   },
 
   /**

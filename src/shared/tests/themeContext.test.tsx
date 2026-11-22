@@ -4,12 +4,9 @@ import { act, renderHook } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, test } from 'vitest';
 
-import { ThemeProvider, useTheme } from '@/shared/context/ThemeContext';
-import {
-  readUserPreference,
-  resetUserPreferences,
-  writeUserPreference,
-} from '@/shared/userSettings';
+import { useTheme } from '@/shared/context/ThemeContext';
+import { ThemeProvider } from '@/shared/context/ThemeProvider';
+import { readUserPreference, resetUserPreferences, writeUserPreference } from '@/shared/userSettings';
 
 /**
  * The theme is stored server-side, so the provider has to distinguish a theme

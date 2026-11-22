@@ -1,19 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  Bot,
-  Clock3,
-  Download,
-  Expand,
-  ExternalLink,
-  Loader2,
-  MonitorPlay,
-  RefreshCw,
-  Settings,
-  Square,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { Bot, Clock3, Download, Expand, ExternalLink, Loader2, MonitorPlay, RefreshCw, Settings, Square, Trash2, X } from 'lucide-react';
 
 import { cn } from '@/shared/utils';
 import { Badge, Button } from '@/shared/ui';
@@ -201,6 +188,7 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
 
   useEffect(() => {
     if (!isVisible) return;
+    // eslint-disable-next-line react/set-state-in-effect -- Refresh visible browser-session state from the backend and expose the pending request.
     void refresh();
   }, [isVisible, refresh]);
 

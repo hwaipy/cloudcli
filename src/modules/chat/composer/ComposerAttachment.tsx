@@ -26,6 +26,7 @@ const ComposerAttachment = ({ file, onRemove, error }: ComposerAttachmentProps) 
 
   useEffect(() => {
     if (!isImage) {
+      // eslint-disable-next-line react/set-state-in-effect -- Object URL acquisition and revocation must stay paired in the committed effect.
       setPreview(undefined);
       return;
     }

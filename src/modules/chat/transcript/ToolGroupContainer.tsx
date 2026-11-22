@@ -1,12 +1,13 @@
-import { memo, useMemo, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
+import { memo, useMemo, useState } from 'react';
 
-import type { ChatMessage, LLMProvider,DiffLine,DiffStats,Project,ToolGroupItem } from '@/shared/types';
-import { getToolConfig } from '@/modules/chat/tools';
-import MessageComponent from '@/modules/chat/transcript/MessageComponent';
+import { LiveHistoryToolGroup } from '@/modules/chat/transcript/LazyHistoryToolGroup';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
+import { getToolConfig } from '@/modules/chat/tools';
 import { DiffStatsBadge } from '@/modules/chat/tools/DiffStatsBadge';
+import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { parseToolPayload, summarizeDiff } from '@/modules/chat/utils/messageTransforms';
+import type { ChatMessage, DiffLine, DiffStats, LLMProvider, Project, ToolGroupItem } from '@/shared/types';
 
 type ToolGroupContainerProps = {
   group: ToolGroupItem;
@@ -128,6 +129,8 @@ function ToolGroupContainer({
       return seen === 0 ? key : `${key}__${seen}`;
     });
   }, [group.messages, getMessageKey]);
+
+  if(group.messages.every(message=>message.historyToolDetail))return <LiveHistoryToolGroup messages={group.messages} createDiff={createDiff} onFileOpen={onFileOpen} showRawParameters={showRawParameters} showThinking={showThinking} selectedProject={selectedProject} provider={provider} />;
 
   return (
     <div className="chat-message tool px-3 sm:px-0" data-message-timestamp={group.timestamp || undefined}>

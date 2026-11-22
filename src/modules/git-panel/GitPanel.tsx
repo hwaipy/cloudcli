@@ -35,6 +35,7 @@ export default function GitPanel({
 }: GitPanelProps) {
   const { t } = useTranslation();
   const [activeView, setActiveView] = useState<GitPanelView>('changes');
+  if (selectedProject?.strictFileIsolation && activeView === 'worktrees') setActiveView('changes');
   const [wrapText, setWrapText] = useState(true);
   const [hasExpandedFiles, setHasExpandedFiles] = useState(false);
   const [confirmAction, setConfirmAction] = useState<ConfirmationRequest | null>(null);
@@ -162,6 +163,7 @@ export default function GitPanel({
       ) : (
         <>
           <GitViewTabs
+            allowWorktrees={!selectedProject.strictFileIsolation}
             activeView={activeView}
             isHidden={hasExpandedFiles}
             changeCount={changeCount}
@@ -220,7 +222,7 @@ export default function GitPanel({
             />
           )}
 
-          {activeView === 'worktrees' && (
+          {activeView === 'worktrees' && !selectedProject.strictFileIsolation && (
             <WorktreesView
               key={selectedProject.fullPath}
               isMobile={isMobile}

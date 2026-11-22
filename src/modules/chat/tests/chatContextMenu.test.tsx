@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 
 import '@/modules/i18n';
 import { ContextMenuProvider } from '@/shared/ui';
-import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
+import { UiPreferencesProvider } from '@/shared/context/UiPreferencesProvider';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import type { ChatMessage } from '@/shared/types';
 afterEach(cleanup);

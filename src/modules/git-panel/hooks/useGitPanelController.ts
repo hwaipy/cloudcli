@@ -770,6 +770,7 @@ export function useGitPanelController({
     const controller = new AbortController();
 
     // Reset repository-scoped state when project changes to avoid stale UI.
+    // eslint-disable-next-line react/set-state-in-effect -- The repository request lifecycle clears old project state before hydration or history loading.
     setCurrentBranch('');
     setBranches([]);
     setLocalBranches([]);
@@ -804,6 +805,7 @@ export function useGitPanelController({
     if (!selectedProject || activeView !== 'history') {
       return;
     }
+    // eslint-disable-next-line react/set-state-in-effect -- The repository request lifecycle clears old project state before hydration or history loading.
     void fetchRecentCommits();
   }, [activeView, fetchRecentCommits, selectedProject]);
 

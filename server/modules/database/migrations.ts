@@ -587,6 +587,9 @@ export const runMigrations = (db: Database) => {
     db.exec(APP_CONFIG_TABLE_SCHEMA_SQL);
     db.exec(USER_NOTIFICATION_PREFERENCES_TABLE_SCHEMA_SQL);
     db.exec(HUB_USER_MAPPINGS_TABLE_SCHEMA_SQL);
+    const hubMappingColumns = (db.prepare('PRAGMA table_info(hub_user_mappings)').all() as { name: string }[])
+      .map((column) => column.name);
+    addColumnToTableIfNotExists(db, 'hub_user_mappings', hubMappingColumns, 'display_username', 'TEXT');
     db.exec(VAPID_KEYS_TABLE_SCHEMA_SQL);
     db.exec(PUSH_SUBSCRIPTIONS_TABLE_SCHEMA_SQL);
     db.exec('CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON push_subscriptions(user_id)');
@@ -620,6 +623,7 @@ export const runMigrations = (db: Database) => {
     // Existing single-user installs keep every project and session under the
     // original account. New accounts never inherit previously indexed data.
     const projectColumns = getTableInfo(db, 'projects').map((column) => column.name);
+    addColumnToTableIfNotExists(db, 'projects', projectColumns, 'isStashed', 'BOOLEAN NOT NULL DEFAULT 0');
     const sessionColumns = getTableInfo(db, 'sessions').map((column) => column.name);
     addColumnToTableIfNotExists(db, 'projects', projectColumns, 'strict_file_isolation', 'INTEGER NOT NULL DEFAULT 0');
     addColumnToTableIfNotExists(db, 'projects', projectColumns, 'owner_user_id', 'INTEGER REFERENCES users(id)');
@@ -654,6 +658,9 @@ export const runMigrations = (db: Database) => {
     // The due-message poll runs on a timer; without this it table-scans.
     db.exec('CREATE INDEX IF NOT EXISTS idx_scheduled_messages_due ON scheduled_messages(status, scheduled_for)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_scheduled_messages_session ON scheduled_messages(session_id)');
+    addColumnToTableIfNotExists(db, 'sessions', getTableInfo(db, 'sessions').map(column => column.name), 'isStashed', 'BOOLEAN NOT NULL DEFAULT 0');
+    addColumnToTableIfNotExists(db, 'sessions', getTableInfo(db, 'sessions').map(column => column.name), 'sidebar_state_explicit', 'BOOLEAN NOT NULL DEFAULT 0');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_filing ON sessions(isArchived, isStashed)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_is_archived ON sessions(isArchived)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_projects_is_starred ON projects(isStarred)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_projects_is_archived ON projects(isArchived)');

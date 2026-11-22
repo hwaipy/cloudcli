@@ -36,6 +36,7 @@ export function useSessionMessageSearch(
   useEffect(() => {
     const trimmed = query.trim();
     if (!enabled || !projectId || trimmed.length < MIN_QUERY) {
+      // eslint-disable-next-line react/set-state-in-effect -- The EventSource lifecycle owns clearing stale query results and cancelling the old stream.
       setItems([]);
       esRef.current?.close();
       esRef.current = null;

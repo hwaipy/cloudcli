@@ -109,6 +109,7 @@ export function useWorktreesController({
   }, [selectedProject]);
 
   useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- Reset repository-scoped request state before loading worktrees from the backend.
     setWorktreeData(null);
     setHasLoaded(false);
     setActionError(null);

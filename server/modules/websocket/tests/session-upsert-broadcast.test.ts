@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { closeConnection, initializeDatabase, sessionsDb, userDb } from '@/modules/database/index.js';
+import { closeConnection, initializeDatabase, projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import {
   broadcastSessionUpserted,
   broadcastSessionUpsertedBatch,
@@ -163,3 +163,19 @@ test('a closed socket is skipped', async () => {
     assert.deepEqual(closing.frames, []);
   });
 });
+
+for (const state of ['stashed', 'archived'] as const) {
+  test(`newly indexed children cannot resurrect a ${state} project through realtime deltas`, async () => {
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('old', 'codex', '/workspace/filed');
+      projectsDb.updateProjectListState(projectsDb.getProjectPath('/workspace/filed')!.project_id, state);
+      sessionsDb.createAppSession('newly-indexed', 'codex', '/workspace/filed');
+      const connection = new FakeConnection();
+      connectedClients.add(connection as never);
+      clientUserIds.set(connection, 1);
+      await broadcastSessionUpserted('newly-indexed');
+      assert.deepEqual(connection.frames, []);
+      assert.equal(projectsDb.getProjectPaths().length, 0);
+    });
+  });
+}

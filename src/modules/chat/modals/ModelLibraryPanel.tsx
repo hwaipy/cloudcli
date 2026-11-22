@@ -1,25 +1,9 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { ArrowLeft, Check, EyeOff, Loader2, LockKeyhole, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  ArrowLeft,
-  Check,
-  EyeOff,
-  Loader2,
-  LockKeyhole,
-  Pencil,
-  Plus,
-  Trash2,
-  X,
-} from 'lucide-react';
 
+import type { CustomProviderModelInput, LLMProvider, ProviderModelActions, ProviderModelOption, ProviderModelsDefinition } from '@/shared/types';
 import { Badge, Button, Input, LLMProviderLogo } from '@/shared/ui';
-import type {
-  CustomProviderModelInput,
-  LLMProvider,
-  ProviderModelActions,
-  ProviderModelOption,
-  ProviderModelsDefinition,
-} from '@/shared/types';
 
 const PROVIDERS: Array<{ id: LLMProvider; label: string }> = [
   { id: 'claude', label: 'Claude' },
@@ -73,9 +57,17 @@ export default function ModelLibraryPanel({
   // tab that issued it.
   const [customModelsOnlyErrors, setCustomModelsOnlyErrors] = useState<Partial<Record<LLMProvider, string>>>({});
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [initialProvider];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     setSelectedProvider(initialProvider);
-  }, [initialProvider]);
+
+    })();
+  }
 
   const options = useMemo(
     () => providerModelCatalog[selectedProvider]?.OPTIONS ?? [],

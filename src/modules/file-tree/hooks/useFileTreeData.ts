@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
-import type { Project,FileTreeNode } from '@/shared/types';
+import type { Project, FileTreeNode } from '@/shared/types';
 
 type UseFileTreeDataResult = {
   files: FileTreeNode[];
@@ -44,6 +44,7 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
     const projectId = selectedProject?.projectId;
 
     if (!projectId) {
+      // eslint-disable-next-line react/set-state-in-effect -- Reset old project files before starting the abortable backend tree request.
       setFiles([]);
       setLoading(false);
       setError(null);

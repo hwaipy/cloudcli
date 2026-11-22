@@ -1,39 +1,22 @@
-import { claimChatSendResult, getHubResourceBackend } from '@/shared/utils';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type {
-  ChangeEvent,
-  ClipboardEvent,
-  Dispatch,
-  FormEvent,
-  KeyboardEvent,
-  MouseEvent,
-  SetStateAction,
-  TouchEvent,
-} from 'react';
+import { useLayoutEffect, useCallback, useEffect, useRef, useState } from 'react';
+import type { ChangeEvent, ClipboardEvent, Dispatch, FormEvent, KeyboardEvent, MouseEvent, SetStateAction, TouchEvent } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
 
+import { claimChatSendResult, getHubResourceBackend } from '@/shared/utils';
+import { useOptionalAuth } from '@/modules/auth';
 import { rememberMessageSendOrigin } from '@/modules/chat/context/MessageSendAnimationContext';
-import { api } from '@/shared/api';
-import { PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
-import { readUserPreference } from '@/shared/userSettings';
-import type { BackgroundSendChoice, BackgroundSendPrompt, CommandModalPayload, CostCommandData, HelpCommandData, MarkSessionProcessing, ModelCommandData, QueuedDraft, SessionActivityMap, StatusCommandData,QueuedSendOptions,ChatAttachment,ChatMessage,PendingPermissionRequest,PermissionMode,SessionEstablishedContext,Project,ProjectSession,LLMProvider,SlashCommand,ServerEvent } from '@/shared/types';
-import { grantClaudeToolPermission } from '@/modules/chat/utils/chatPermissions';
-import {
-  appendQueuedMessage,
-  clearQueuedMessage,
-  hydrateChatDrafts,
-  readDraftText,
-  readQueuedMessages,
-  reorderQueuedMessages,
-  subscribeToChatDrafts,
-  writeDraftText,
-} from '@/shared/chatDrafts';
-import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
-import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils/backgroundTasks';
 import { useFileMentions } from '@/modules/chat/hooks/useFileMentions';
 import { useInputHistory } from '@/modules/chat/hooks/useInputHistory';
 import { useSlashCommands } from '@/modules/chat/hooks/useSlashCommands';
+import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils/backgroundTasks';
+import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
+import { grantClaudeToolPermission } from '@/modules/chat/utils/chatPermissions';
+import { api } from '@/shared/api';
+import { appendQueuedMessage, clearQueuedMessage, hydrateChatDrafts, readDraftText, readQueuedMessages, reorderQueuedMessages, subscribeToChatDrafts, writeDraftText } from '@/shared/chatDrafts';
+import { PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
+import type { BackgroundSendChoice, BackgroundSendPrompt, ChatAttachment, ChatMessage, CommandModalPayload, CostCommandData, HelpCommandData, LLMProvider, MarkSessionProcessing, ModelCommandData, PendingPermissionRequest, PermissionMode, Project, ProjectSession, QueuedDraft, QueuedSendOptions, ServerEvent, SessionActivityMap, SessionEstablishedContext, SlashCommand, StatusCommandData } from '@/shared/types';
+import { readUserPreference } from '@/shared/userSettings';
 
 type UseChatComposerStateArgs = {
   selectedProject: Project | null;
@@ -243,6 +226,9 @@ export function useChatComposerState({
   setPendingPermissionRequests,
 }: UseChatComposerStateArgs) {
   const { t } = useTranslation('chat');
+  const account = useOptionalAuth()?.user;
+  const accountId = account?.id;
+  const accountName = account?.username;
   const pendingSteerRef = useRef(false);
   // A send may wait on uploads, session creation, or a server receipt; newer
   // edits during that wait must remain in the composer when the send settles.
@@ -308,7 +294,7 @@ export function useChatComposerState({
   // keyed by project alone, so every session in a project shared one draft.
   const draftScope = sessionKey ?? (selectedProjectId ? `project:${selectedProjectId}` : null);
   const draftScopeRef = useRef(draftScope);
-  draftScopeRef.current = draftScope;
+  useLayoutEffect(() => { draftScopeRef.current = draftScope; }, [draftScope]);
   // Composition is tracked on `window` in the capture phase rather than on the textarea, so a
   // composition that starts in one field and ends after focus moves still closes cleanly.
   const isComposingRef = useRef(false);
@@ -345,7 +331,7 @@ export function useChatComposerState({
     }));
   }, []);
   const sessionKeyRef = useRef(sessionKey);
-  sessionKeyRef.current = sessionKey;
+  useLayoutEffect(() => { sessionKeyRef.current = sessionKey; }, [sessionKey]);
 
   // Recall writes go through the same pair of stores a send reads: the state
   // (for the render) and inputValueRef (so an immediate Enter submits the
@@ -460,7 +446,7 @@ export function useChatComposerState({
         handleSubmitRef.current(createFakeSubmitEvent(), undefined, { skipCommandInterception: true });
       }
     }, 0);
-  }, [addMessage]);
+  }, [addMessage, setInput]);
 
   const executeCommand = useCallback(
     async (command: SlashCommand, rawInput?: string, options?: { preserveInput?: boolean }) => {
@@ -532,18 +518,7 @@ export function useChatComposerState({
         });
       }
     },
-    [
-      currentProviderModel,
-      currentSessionId,
-      handleBuiltInCommand,
-      handleCustomCommand,
-      input,
-      provider,
-      selectedProject,
-      selectedSession?.id,
-      addMessage,
-      tokenBudget,
-    ],
+    [currentProviderModel, currentSessionId, handleBuiltInCommand, handleCustomCommand, input, provider, selectedProject, selectedSession, addMessage, tokenBudget, setInput],
   );
 
   const showCostModal = useCallback(() => {
@@ -863,7 +838,7 @@ export function useChatComposerState({
       ));
       return true;
     },
-    [addMessage, recordSentMessage, resetCommandMenuState, setInput, t],
+    [addMessage, recordSentMessage, resetCommandMenuState, setInput],
   );
 
   const submitMessage = useCallback(
@@ -1074,6 +1049,7 @@ export function useChatComposerState({
       const attachmentRecords = uploadedAttachments as ChatAttachment[];
       const userMessage: ChatMessage = {
         type: 'user',
+        sender: accountId !== undefined && accountName ? { userId: String(accountId), username: accountName } : undefined,
         content: currentInput,
         images: attachmentRecords.filter(isImageAttachment),
         files: attachmentRecords.filter((attachment) => !isImageAttachment(attachment)),
@@ -1163,9 +1139,9 @@ export function useChatComposerState({
       }
       pendingSendRef.current = null;
 
-      // New gateways already broadcast/replay the authoritative row before ACK.
-      // Retain the local fallback only for older backends, scoped to its target.
-      if (!sendReceipt.userMessageId) addMessage({ ...userMessage, sessionId: targetSessionId, realtimeMessageId: `local_${clientMessageId}` });
+      // The ACK proves this input was sent by this client. Enrich a matching
+      // authoritative row without appending a second bubble or losing its anchor.
+      if(!sendReceipt.userMessageId || userMessage.sender) addMessage({ ...userMessage, sessionId: targetSessionId, realtimeMessageId: sendReceipt.userMessageId ?? `local_${clientMessageId}` });
       // Mark this request as processing only after the socket accepted the
       // frame. A failed local send must leave the composer ready to retry.
       onSessionProcessing?.(targetSessionId, {
@@ -1203,6 +1179,8 @@ export function useChatComposerState({
     },
     [
       selectedSession,
+      accountId,
+      accountName,
       askBeforeSendingOverBackgroundWork,
       canStartNewSession,
       attachedFiles,
@@ -1398,7 +1376,7 @@ export function useChatComposerState({
     inputValueRef.current = draft.content;
     setAttachedFiles(draft.attachments);
     textareaRef.current?.focus();
-  }, [queuedDrafts]);
+  }, [queuedDrafts, setInput]);
 
   const deleteQueuedDraft = useCallback((id: string) => {
     if (queuedDraftSessionRef.current) clearQueuedMessage(queuedDraftSessionRef.current, id);
@@ -1486,6 +1464,7 @@ export function useChatComposerState({
   useEffect(() => {
     queuedDraftSessionRef.current = sessionKey;
     if (!sessionKey) {
+      // eslint-disable-next-line react/set-state-in-effect -- Synchronize textarea expansion state after the committed DOM height is reset.
       setQueuedDrafts([]);
       return;
     }
@@ -1530,7 +1509,7 @@ export function useChatComposerState({
 
       handleCommandInputChange(newValue, cursorPos);
     },
-    [handleCommandInputChange, resetCommandMenuState, setCursorPosition],
+    [handleCommandInputChange, resetCommandMenuState, setCursorPosition, setInput],
   );
 
   const handleKeyDown = useCallback(

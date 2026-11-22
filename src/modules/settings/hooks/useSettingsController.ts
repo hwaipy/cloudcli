@@ -3,14 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTheme } from '@/shared/context/ThemeContext';
 import { api } from '@/shared/api';
 import { setNotificationSoundEnabled } from '@/shared/utils';
-import {
-  readCodeEditorSettings,
-  writeCodeEditorSettings,
-} from '@/shared/codeEditorSettings';
-import {
-  readUserPreference,
-  writeUserPreferences,
-} from '@/shared/userSettings';
+import { readCodeEditorSettings, writeCodeEditorSettings } from '@/shared/codeEditorSettings';
+import { readUserPreference, writeUserPreferences } from '@/shared/userSettings';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 import type { AgentProvider, ClaudePermissionsState, CodeEditorSettingsState, CodexPermissionMode, CursorPermissionsState, NotificationPreferencesState, ProjectSortOrder, SettingsMainTab } from '@/shared/types';
 
@@ -289,6 +283,7 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
       return;
     }
 
+    // eslint-disable-next-line react/set-state-in-effect -- Opening settings reloads authoritative backend values and the requested initial section.
     setActiveTab(normalizeMainTab(initialTab));
     void loadSettings();
     void refreshProviderAuthStatuses();

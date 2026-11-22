@@ -100,6 +100,7 @@ export function Tooltip({
   const handleMouseLeave = () => {
     clearTooltipTimer();
     setIsVisible(false);
+    setTooltipStyle(null);
   };
 
   const handleTouchStart = () => {
@@ -117,6 +118,7 @@ export function Tooltip({
       return;
     }
     setIsVisible(false);
+    setTooltipStyle(null);
   };
 
   useEffect(() => {
@@ -137,6 +139,7 @@ export function Tooltip({
         return;
       }
       setIsVisible(false);
+    setTooltipStyle(null);
       longPressTriggeredRef.current = false;
     };
 
@@ -145,10 +148,7 @@ export function Tooltip({
   }, [isVisible]);
 
   useEffect(() => {
-    if (!isVisible) {
-      setTooltipStyle(null);
-      return;
-    }
+    if (!isVisible) return;
 
     const rafId = window.requestAnimationFrame(updateTooltipPosition);
     const handleViewportChange = () => updateTooltipPosition();

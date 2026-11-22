@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useEffect, useRef } from 'react';
 
 import { useAuth } from '@/modules/auth';
 import { api } from '@/shared/api';
@@ -12,7 +12,7 @@ export function useDesktopNotifications(sessionId: string | null, navigate: (tar
   const account = user ? `${window.location.origin}:${user.id ?? user.username}` : '';
   // Delivery callbacks need the latest viewed session without reopening all sockets.
   const viewed = useRef({ sessionId, backendId });
-  viewed.current = { sessionId, backendId };
+  useLayoutEffect(() => { viewed.current = { sessionId, backendId }; }, [sessionId, backendId]);
   useEffect(() => {
     if (!bridge?.scope) return;
     let stopped = false; let enabled = false;

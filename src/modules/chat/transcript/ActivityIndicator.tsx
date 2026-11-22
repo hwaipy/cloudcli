@@ -51,6 +51,7 @@ export default function ActivityIndicator({ activity }: ActivityIndicatorProps) 
 
   useEffect(() => {
     if (activity) {
+      // eslint-disable-next-line react/set-state-in-effect -- Retain the last activity through its timed exit transition and synchronize its clock.
       setRenderedActivity(activity);
       setIsExiting(false);
       return;

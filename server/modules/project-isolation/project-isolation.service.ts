@@ -393,3 +393,16 @@ export async function removeProjectIsolation(project: ProjectRepositoryRow): Pro
     await executeIsolationDocker(kind === 'container' ? ['rm', '-f', resource] : ['volume', 'rm', resource]);
   }
 }
+
+/** Git module leases the existing project container; all commands and file IO stay in its namespaces. */
+export async function isolatedGitLaunch(project: ProjectRepositoryRow) {
+  const root = await validateIsolationPath(project.project_path);
+  const name = await ensureProjectContainer(project);
+  const release = holdContainer(name, path.join(isolationStateRoot(), project.project_id, 'codex'));
+  return {
+    root,
+    command: 'docker',
+    args: isolationDockerArgs(['exec', ...(process.env.CLOUDCLI_ISOLATION_SSH_AGENT === '1' ? ['-e', 'SSH_AUTH_SOCK=/run/cloudcli-egress/ssh-agent.sock'] : []), name]),
+    cleanup: release,
+  };
+}

@@ -60,6 +60,7 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
   }, []);
 
   useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- Hydrate backend Git/login state when the onboarding view is committed.
     void loadGitConfig();
     void refreshProviderAuthStatuses();
   }, [loadGitConfig, refreshProviderAuthStatuses]);

@@ -1,14 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
-import type { PendingPermissionRequest, PermissionMode,
-  ProjectSession,
-  LLMProvider,
-  Project,
-  CustomProviderModelInput,
-  ProviderModelActions,
-  ProviderModelOption,
-  ProviderModelsDefinition } from '@/shared/types';
+import type { PendingPermissionRequest, PermissionMode, ProjectSession, LLMProvider, Project, CustomProviderModelInput, ProviderModelActions, ProviderModelOption, ProviderModelsDefinition } from '@/shared/types';
 import { DEFAULT_EFFORT_VALUE } from '@/shared/constants';
 import { readUserPreference } from '@/shared/userSettings';
 import { readSelectedProvider, writeSelectedProvider } from '@/shared/selectedProvider';
@@ -85,6 +78,8 @@ type ProviderCapabilitiesApiResponse = {
 };
 
 type UseChatProviderStateArgs = {
+  /** Hidden retained views must not replace the active provider default. */
+  isActive?:boolean;
   selectedSession: ProjectSession | null;
   selectedProject: Project | null;
 };
@@ -135,7 +130,7 @@ const getSessionSelectionKey = (provider: LLMProvider, sessionId: string): strin
   `${provider}:${sessionId}`
 );
 
-export function useChatProviderState({ selectedSession, selectedProject }: UseChatProviderStateArgs) {
+export function useChatProviderState({ selectedSession, selectedProject, isActive=true }: UseChatProviderStateArgs) {
   const backendId = selectedProject?.__hubBackendId;
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('default');
   const [pendingPermissionRequests, setPendingPermissionRequests] = useState<PendingPermissionRequest[]>([]);
@@ -146,9 +141,17 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
   const setProvider = useCallback<typeof setProviderState>((next) => {
     setProviderState(selectedProject?.strictFileIsolation ? 'codex' : next);
   }, [selectedProject?.strictFileIsolation]);
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [selectedProject?.strictFileIsolation];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     if (selectedProject?.strictFileIsolation) setProviderState('codex');
-  }, [selectedProject?.strictFileIsolation]);
+
+    })();
+  }
   // Every provider's chosen model, not just the active one: switching provider
   // must restore the model that provider was last used with, and the catalogue
   // that validates them arrives asynchronously per provider.
@@ -262,6 +265,7 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
   }, [backendId]);
 
   useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- Reconcile backend catalogs, persisted defaults and authoritative session settings.
     void loadProviderModels();
   }, [loadProviderModels]);
 
@@ -412,6 +416,7 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
     }
 
     if (Object.keys(reconciledModels).length > 0) {
+      // eslint-disable-next-line react/set-state-in-effect -- Reconcile backend catalogs, persisted defaults and authoritative session settings.
       setProviderModels((previous) => ({ ...previous, ...reconciledModels }));
     }
   }, [providerModelCatalog, providerModels]);
@@ -433,6 +438,7 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
     }
 
     if (hasUpdates) {
+      // eslint-disable-next-line react/set-state-in-effect -- Reconcile backend catalogs, persisted defaults and authoritative session settings.
       setProviderEfforts((previous) => ({ ...previous, ...nextEfforts }));
     }
   }, [providerEfforts, providerModels, reconcileStoredEffort]);
@@ -457,22 +463,36 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
       ? providerSavedMode : getDefaultPermissionModeForProvider(provider));
   }, [backendId, selectedSession?.id, provider, getDefaultPermissionModeForProvider, getPermissionModesForProvider]);
 
-  useEffect(() => {
-    if (!selectedSession?.__provider || selectedSession.__provider === provider) {
-      return;
-    }
-
+  if (isActive && selectedSession?.__provider && selectedSession.__provider !== provider) {
     setProvider(selectedSession.__provider);
-    writeSelectedProvider(selectedSession.__provider);
-  }, [provider, selectedSession]);
+  }
+  useEffect(() => {
+    if (isActive && selectedSession?.__provider) writeSelectedProvider(selectedSession.__provider);
+  }, [selectedSession, isActive]);
 
   // Permission prompts belong to a session, not to the transient provider
   // selection that is synchronized after navigation.
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs2 = [selectedSession?.id];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs2, setPreviousResetInputs2] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs2 === null || resetInputs2.some((value, index) => !Object.is(value, previousResetInputs2[index]))) {
+    setPreviousResetInputs2(resetInputs2);
+    (() => {
     setPendingPermissionRequests((previous) =>
       previous.filter((request) => !request.sessionId || request.sessionId === selectedSession?.id),
     );
-  }, [selectedSession?.id]);
+
+    })();
+  }
+
+  const selectedSessionId = selectedSession?.id?.trim() || null;
+  const selectedSessionProvider = selectedSession?.__provider ?? provider;
+  const selectedSessionKey = selectedSessionId
+    ? getSessionSelectionKey(selectedSessionProvider, selectedSessionId)
+    : null;
+  const selectedSessionKeyRef = useRef<string | null>(selectedSessionKey);
+  useLayoutEffect(() => { selectedSessionKeyRef.current = selectedSessionKey; }, [selectedSessionKey]);
 
   const selectPermissionMode = useCallback((nextMode: PermissionMode) => {
     const previousMode = permissionMode;
@@ -528,13 +548,7 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
 
   /** Model and reasoning effort recorded for the open session by the backend. */
   const [sessionSelection, setSessionSelection] = useState<SessionProviderSelection | null>(null);
-  const selectedSessionId = selectedSession?.id?.trim() || null;
-  const selectedSessionProvider = selectedSession?.__provider ?? provider;
-  const selectedSessionKey = selectedSessionId
-    ? getSessionSelectionKey(selectedSessionProvider, selectedSessionId)
-    : null;
-  const selectedSessionKeyRef = useRef<string | null>(selectedSessionKey);
-  selectedSessionKeyRef.current = selectedSessionKey;
+
 
   const activeSessionSelection = sessionSelection
     && selectedSessionId
@@ -548,10 +562,8 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
     const requestId = sessionSelectionLoadRequestIdRef.current + 1;
     sessionSelectionLoadRequestIdRef.current = requestId;
 
-    if (!selectedSessionId) {
-      setSessionSelection(null);
-      return;
-    }
+    // activeSessionSelection already rejects snapshots outside the selected identity.
+    if (!selectedSessionId) return;
 
     let cancelled = false;
     const targetProvider = selectedSessionProvider;
@@ -783,11 +795,19 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
     [provider, providerModelCatalog],
   );
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs3 = [selectedSession?.id, providerModelsLoading, providerModelCatalog, provider, setProvider];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs3, setPreviousResetInputs3] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs3 === null || resetInputs3.some((value, index) => !Object.is(value, previousResetInputs3[index]))) {
+    setPreviousResetInputs3(resetInputs3);
+    (() => {
     if (selectedSession?.id || providerModelsLoading || providerModelCatalog[provider]?.OPTIONS.length) return;
     const supported = PROVIDERS.find((candidate) => providerModelCatalog[candidate]?.OPTIONS.length);
     if (supported) setProvider(supported);
-  }, [selectedSession?.id, providerModelsLoading, providerModelCatalog, provider, setProvider]);
+
+    })();
+  }
 
   const applyProviderCatalog = useCallback((
     targetProvider: LLMProvider,
@@ -877,14 +897,7 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
         model: result.models.DEFAULT,
       } : current);
     }
-  }, [
-    applyProviderCatalog,
-    provider,
-    providerModels,
-    readModelMutationResponse,
-    sessionModel,
-    setStoredProviderModel,
-  ]);
+  }, [applyProviderCatalog, provider, providerModels, readModelMutationResponse, sessionModel, setStoredProviderModel, backendId]);
 
   /**
    * Applies the server's catalog for the new flag. A remembered per-provider

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+
 import { sessionsDb } from '@/modules/database/index.js';
 import { ChatSessionWriter } from '@/modules/websocket/services/chat-session-writer.service.js';
+import { liveToolHistory } from '@/modules/websocket/services/live-tool-history.service.js';
 import { broadcastSessionUpserted } from '@/modules/websocket/services/session-upsert-broadcast.service.js';
 import type {
   LLMProvider,
@@ -88,6 +90,7 @@ function evictRunLater(run: ChatRun): void {
       evictRunLater(run);
       return;
     }
+    liveToolHistory.release(run.appSessionId,run.runId);
     runs.delete(run.appSessionId);
   }, COMPLETED_RUN_RETENTION_MS);
 
@@ -114,11 +117,14 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     return null;
   }
 
+  const projected=liveToolHistory.project(run.appSessionId,run.runId,message);
+  if(!projected)return null;
+
   run.lastSeq = (sessionSequences.get(run.appSessionId) ?? 0) + 1;
   sessionSequences.set(run.appSessionId, run.lastSeq);
 
   const outbound: NormalizedMessage = {
-    ...message,
+    ...projected,
     sessionId: run.appSessionId,
     seq: run.lastSeq,
     runId: run.runId,
@@ -134,6 +140,9 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     evictRunLater(run);
   }
 
+  // Keep only the newest compact snapshot for a tool. Moving it to the tail
+  // preserves sequence ordering; replay never needs superseded stdout states.
+  if(outbound.historyToolDetail){const previous=run.events.findIndex(event=>event.id===outbound.id);if(previous>=0)run.events.splice(previous,1);}
   run.events.push(outbound);
   if (run.events.length > MAX_BUFFERED_EVENTS_PER_RUN) {
     // A stale isolated history snapshot cannot restore this turn's input.
@@ -236,6 +245,7 @@ export const chatRunRegistry = {
       return null;
     }
 
+    if(existing)liveToolHistory.release(existing.appSessionId,existing.runId);
     const run: ChatRun = {
       runId: randomUUID(),
       appSessionId: input.appSessionId,
@@ -360,6 +370,7 @@ export const chatRunRegistry = {
    * Test-only escape hatch: clears every tracked run.
    */
   clearAll(): void {
+    for(const run of runs.values())liveToolHistory.release(run.appSessionId,run.runId);
     runs.clear();
     sessionSequences.clear();
     runCompletionListeners.clear();

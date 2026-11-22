@@ -61,6 +61,7 @@ export function createSessionHistoryCache(
   maxEntries = MAX_CACHE_ENTRIES,
 ) {
   const entries = new Map<string, CacheEntry>();
+  const generations = new Map<string, number>();
   const pendingLoads = new Map<string, Promise<FetchHistoryResult>>();
 
   function evictOverBudget(): void {
@@ -143,7 +144,12 @@ export function createSessionHistoryCache(
     /** Forgets a session's entry so the next read re-parses its transcript. */
     invalidate(sessionId: string): void {
       entries.delete(sessionId);
+      generations.set(sessionId, (generations.get(sessionId) ?? 0) + 1);
     },
+    /** The outline index also depends on runtime liveness, not only file stats. */
+    getGeneration(sessionId: string): number { return generations.get(sessionId) ?? 0; },
+    /** Releases a materialized full transcript without invalidating its persisted outline. */
+    clear(sessionId: string): void { entries.delete(sessionId); },
   };
 }
 

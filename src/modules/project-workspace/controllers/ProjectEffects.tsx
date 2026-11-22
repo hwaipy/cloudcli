@@ -1,14 +1,11 @@
 import { useCallback, useEffect } from 'react';
 
 import { useDesktopNotifications } from '@/modules/desktop-notifications';
+import { useProjectActiveSessionState, useProjectEffectsState, useProjectMainState } from '@/modules/project-workspace/context/ProjectsStateContext';
+import type { DesktopNotificationTarget, LLMProvider, ProjectWorkspaceShellProps } from '@/shared/types';
 import { registerHubResourceBackend } from '@/shared/utils';
-import { useProjectActiveSessionState, useProjectMainState } from '@/modules/project-workspace/context/ProjectsStateContext';
-import type { DesktopNotificationTarget } from '@/shared/types';
-
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import { writeSelectedProvider } from '@/shared/selectedProvider';
-import { useProjectEffectsState } from '@/modules/project-workspace/context/ProjectsStateContext';
-import type { LLMProvider, ProjectWorkspaceShellProps } from '@/shared/types';
 
 /** Headless controller rendered by ProjectWorkspaceShell to register palette operations and handle service-worker navigation messages. */
 export default function ProjectEffects({

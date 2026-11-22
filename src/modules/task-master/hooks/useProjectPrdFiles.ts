@@ -55,6 +55,7 @@ export function useProjectPrdFiles({ projectId }: UseProjectPrdFilesOptions) {
   }, [projectId]);
 
   useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- Start the project-scoped backend request and expose its loading/error lifecycle.
     void refreshPrdFiles();
   }, [refreshPrdFiles]);
 

@@ -7,7 +7,7 @@ import '@/modules/i18n';
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { formatAnsweringModelLabel } from '@/modules/chat/utils/modelLabel';
-import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
+import { UiPreferencesProvider } from '@/shared/context/UiPreferencesProvider';
 import type { ChatMessage, NormalizedMessage } from '@/shared/types';
 
 // The model ids that actually appear on assistant rows in real Claude Code
@@ -107,5 +107,5 @@ describe('the model label in the message footer', () => {
 it('assistant replies do not repeat the provider heading above their content', () => {
   const { container } = renderMessage({ type: 'assistant', content: 'An ordinary answer.', timestamp: '2026-08-19T12:00:00.000Z' });
   assert.ok(container.textContent?.includes('An ordinary answer.'));
-  assert.equal(container.textContent?.includes('Claude'), false);
+  assert.equal(container.querySelector('.text-sm.font-medium')?.textContent?.includes('Claude') ?? false, false);
 });

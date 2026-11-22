@@ -17,11 +17,16 @@ export function BackendQuota({ backend }: { backend: Backend }) {
   const [providers, setProviders] = useState<InstalledProvider[] | null>(null);
   // A discovery failure is different from a backend with no installed providers.
   const [error, setError] = useState(false);
+  // A backend switch starts a fresh discovery snapshot before it can paint stale providers.
+  const [discoveryBackend, setDiscoveryBackend] = useState(backend.id);
+  if (discoveryBackend !== backend.id) {
+    setDiscoveryBackend(backend.id);
+    setProviders(null);
+    setError(false);
+  }
   useEffect(() => {
     if (backend.online === false) return;
     let active = true;
-    setProviders(null);
-    setError(false);
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       const results = await Promise.allSettled((Object.keys(PROVIDER_LABELS) as LLMProvider[]).map(async (id) => {

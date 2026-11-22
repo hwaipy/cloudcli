@@ -1,6 +1,10 @@
-import type { LucideIcon } from 'lucide-react';
 import type { TFunction } from 'i18next';
+import type { LucideIcon } from 'lucide-react';
+import type { Dispatch,MutableRefObject,MouseEvent as ReactMouseEvent,SetStateAction } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
+
+import type { ProjectWorkspaceState } from '@/modules/project-workspace';
+import type { UiPreferenceKey } from '@/shared/uiPreferences';
 
 //----------------- LLM PROVIDER MODEL CATALOG ------------
 
@@ -305,6 +309,30 @@ export type QueueItemStatus = 'completed' | 'in_progress' | 'pending';
 /** Permission preset a provider runs a turn under ('default', 'acceptEdits', 'auto', 'bypassPermissions' or 'plan'), chosen in the composer and sent with each message; the backend capability matrix decides which values a given provider accepts. */
 export type PermissionMode = 'default' | 'acceptEdits' | 'auto' | 'bypassPermissions' | 'plan';
 
+/** Real history-loading stage; totals are only present when the server or response knows them. */
+export type SessionHistoryProgress = {
+  stage: 'reading' | 'indexing' | 'downloading' | 'rendering' | 'ready';
+  completed?: number;
+  total?: number;
+};
+
+/** Versioned live tool reference; command headers and payloads load only after explicit expansion. */
+export type HistoryToolDetail = {sessionId:string;revision:string;id:string;version:number};
+
+/** Immutable reference to lazily fetched history data, always scoped to its owning session. */
+export type HistoryAssetRef = { sessionId: string; revision: string; id: string };
+/** Summary of one contiguous run of tools; expanded headers and bodies load independently. */
+export type HistoryToolGroup = {
+  /** Live groups read mutable headers, while persisted snapshot groups are immutable. */
+  live?: boolean;
+  sessionId: string; revision: string; groupId: string; count: number;
+  counts: Record<string, number>; startTimestamp?: string; endTimestamp: string;
+  /** Native tool identities reconcile live updates even when provider timestamps drift. */
+  toolIds?: string[];
+};
+/** One bounded tool header, without its complete script, diff or result. */
+export type HistoryToolHeader = {version?:number; id: string; name: string; preview: string; timestamp: string; isError: boolean; status?: string };
+
 /** A non-image file attached to a chat message, described by its path in the server-managed attachment store plus display metadata so it can be listed and downloaded. */
 export type ChatAttachment = {
   /** Absolute path inside the server-managed chat attachment store. */
@@ -316,6 +344,8 @@ export type ChatAttachment = {
 
 /** A chat attachment that is an image, extending ChatAttachment with the inline base64 data URL that Claude history uses when no stored path is available. */
 export type ChatImage = {
+  /** Inline history images are fetched as authenticated blobs when visible. */
+  historyAsset?: HistoryAssetRef;
   /** Inline data URL (Claude history stores image attachments as base64). */
   data?: string;
 } & ChatAttachment;
@@ -372,7 +402,19 @@ export type SubagentInfo = {
 };
 
 /** One rendered entry in a chat transcript — user turn, assistant turn, tool call and result, local command output, or subagent container — and the shape the chat message list and message components consume. */
+/** Account identity supplied by the backend for a human message. */
+export type MessageSender = {
+  userId: string;
+  username: string;
+};
+
 export type ChatMessage = {
+  /** Compact realtime tool event; complete content stays on the backend. */
+  historyToolDetail?: HistoryToolDetail;
+  /** Lazy aggregate from the complete history outline. */
+  historyToolGroup?: HistoryToolGroup;
+  /** Authenticated author carried from the normalized transcript. */
+  sender?: MessageSender;
   /** Stable gateway identity for a compatibility user echo; prevents duplicate realtime rows after retries. */
   realtimeMessageId?: string;
   /** Fork boundary for a completed assistant round; separate from user edit anchors. */
@@ -527,7 +569,13 @@ type QuestionOption = {
 
 /** A provider-agnostic transcript event as normalized by the backend adapters, with all kind-specific fields kept flat; it is the shape the session store holds and that chat converts into ChatMessage for rendering, so treat it as the wire contract rather than a view model. */
 export type NormalizedMessage = {
+  /** Compact realtime tool event; complete content stays on the backend. */
+  historyToolDetail?: HistoryToolDetail;
+  /** Lazy aggregate from the complete history outline. */
+  historyToolGroup?: HistoryToolGroup;
   id: string;
+  /** Authenticated author on user messages that can be attributed. */
+  sender?: MessageSender;
   /**
    * The provider's own id for the transcript row behind this message, when the
    * provider has stable per-row identity (today: Claude). Sent back as the
@@ -1598,10 +1646,10 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 export type ProjectSortOrder = 'name' | 'date';
 
 /** Which list the sidebar is currently showing: projects, conversation search results, running sessions or archived items. */
-export type SidebarSearchMode = 'projects' | 'conversations' | 'running' | 'archived';
+export type SidebarSearchMode = 'projects' | 'stashed' | 'conversations' | 'running' | 'archived';
 
-/** A Project narrowed to the archived state so archived entries can be listed and restored without being mistaken for active projects. */
-export type ArchivedProjectListItem = Project & { isArchived: true };
+/** A project returned by a non-active collection endpoint; isArchived distinguishes Archived from Stashed. */
+export type ArchivedProjectListItem = Project & { isArchived: boolean };
 
 /** A ProjectSession whose LLM provider has been resolved into the required __provider field, so list rendering never has to re-derive it. */
 export type SessionWithProvider = ProjectSession & {
@@ -1610,6 +1658,10 @@ export type SessionWithProvider = ProjectSession & {
 
 /** One archived session as returned by the archive API, carrying its own project identity because the owning project may itself be archived. */
 export type ArchivedSessionListItem = {
+  /** Hub identity and configured folder color, retained when grouping archived or stashed rows. */
+  __hubBackendId?: string;
+  __hubBackendName?: string;
+  __hubBackendColor?: string;
   sessionId: string;
   provider: LLMProvider;
   projectId: string | null;
@@ -1941,3 +1993,264 @@ export type HubDesktopNotificationsBridge = {
 //----------------- BACKEND SETTINGS TARGET ------------
 /** Registered backend selected by management tabs; used to scope provider editors and quota. */
 export type BackendSettingsTarget = { id: string; name: string; color: string; online: boolean };
+
+//----------------- SESSION LIST ORGANIZATION ------------
+/** Mutually exclusive filing states; moving a session never deletes its transcript. */
+export type SessionListState = 'project' | 'stashed' | 'archived';
+
+//----------------- AUTHCONTEXT CONTRACTS ------------
+
+/** Shared contract for AuthContext state and its consumers. */
+export type AuthUser = {
+  id?: number | string;
+  username: string;
+  avatar?: string | null;
+  [key: string]: unknown;
+};
+
+/** Shared contract for AuthContext state and its consumers. */
+export type AuthActionResult = { success: true } | { success: false; error: string };
+
+/** Shared contract for AuthContext state and its consumers. */
+export type AuthContextValue = {
+  user: AuthUser | null;
+  token: string | null;
+  isLoading: boolean;
+  needsSetup: boolean;
+  hasCompletedOnboarding: boolean;
+  error: string | null;
+  login: (username: string, password: string) => Promise<AuthActionResult>;
+  register: (username: string, password: string) => Promise<AuthActionResult>;
+  logout: () => void;
+  refreshUser: () => Promise<void>;
+  refreshOnboardingStatus: () => Promise<void>;
+};
+
+
+//----------------- THEMECONTEXT CONTRACTS ------------
+
+/** Shared contract for ThemeContext state and its consumers. */
+export type ThemeContextValue = {
+  isDarkMode: boolean;
+  toggleDarkMode: () => void;
+  themeMode: ThemeMode;
+  setThemeMode: (mode: ThemeMode) => void;
+};
+
+
+//----------------- UIPREFERENCESCONTEXT CONTRACTS ------------
+
+/** Shared contract for UiPreferencesContext state and its consumers. */
+export type UiPreferenceActions = {
+  setPreference: (key: UiPreferenceKey, value: boolean) => void;
+};
+
+
+//----------------- SESSIONPROTECTIONCONTEXT CONTRACTS ------------
+
+/** Shared contract for SessionProtectionContext state and its consumers. */
+export type SessionProtectionActions = {
+  markSessionProcessing: MarkSessionProcessing;
+  markSessionIdle: MarkSessionIdle;
+  markSessionBackground: MarkSessionBackground;
+  syncProcessingSessions: SyncProcessingSessions;
+  isSessionProcessing: IsSessionProcessing;
+  getSessionActivity: GetSessionActivity;
+};
+
+
+//----------------- PALETTEOPSCONTEXT CONTRACTS ------------
+
+/** Shared contract for PaletteOpsContext state and its consumers. */
+export type PaletteOps = {
+  openFile: (path: string) => void;
+  // Opens a file in the editor side panel without changing the active tab
+  // (used by in-chat file links so they behave like the inline edit view).
+  openFileInEditor: (path: string, line?: number | null) => void;
+  // Directories cannot be read as text: they open in the file tree instead.
+  openDirectory: (path: string) => void;
+  openSettings: (tab?: string) => void;
+  refreshProjects: () => Promise<void> | void;
+  // Appends text to the chat composer and focuses it (used by the quick
+  // settings Commands tab to hand a picked slash command to the composer).
+  insertComposerText: (text: string) => void;
+};
+
+/** Shared contract for PaletteOpsContext state and its consumers. */
+export type Registry = MutableRefObject<Partial<PaletteOps>>;
+
+
+//----------------- TASKSSETTINGSCONTEXT CONTRACTS ------------
+
+/** Shared contract for TasksSettingsContext state and its consumers. */
+export type TaskMasterInstallationStatus = {
+  isReady?: boolean;
+  installation?: {
+    isInstalled?: boolean;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+};
+
+/** Shared contract for TasksSettingsContext state and its consumers. */
+export type TasksSettingsContextValue = {
+  tasksEnabled: boolean;
+  setTasksEnabled: Dispatch<SetStateAction<boolean>>;
+  toggleTasksEnabled: () => void;
+  isTaskMasterInstalled: boolean | null;
+  isTaskMasterReady: boolean | null;
+  installationStatus: TaskMasterInstallationStatus | null;
+  isCheckingInstallation: boolean;
+};
+
+
+//----------------- TASKMASTERCONTEXT CONTRACTS ------------
+
+/** Shared contract for TaskMasterContext state and its consumers. */
+export type TaskMasterProjectInput = TaskMasterProject | Project | null;
+
+/** Shared contract for TaskMasterContext state and its consumers. */
+export type TaskMasterContextError = {
+  message: string;
+  context: string;
+  timestamp: string;
+};
+
+/** Shared contract for TaskMasterContext state and its consumers. */
+export type TaskMasterMcpStatus = {
+  hasMCPServer?: boolean;
+  isConfigured?: boolean;
+  hasApiKeys?: boolean;
+  scope?: string;
+  config?: {
+    command?: string;
+    args?: string[];
+    url?: string;
+    envVars?: string[];
+    type?: string;
+  };
+  reason?: string;
+  [key: string]: unknown;
+} | null;
+
+/** Shared contract for TaskMasterContext state and its consumers. */
+export type TaskMasterContextValue = {
+  currentProject: TaskMasterProject | null;
+  projectTaskMaster: TaskMasterProjectInfo | null;
+  mcpServerStatus: TaskMasterMcpStatus;
+  tasks: TaskMasterTask[];
+  nextTask: TaskMasterTask | null;
+  isLoadingTasks: boolean;
+  isLoadingMCP: boolean;
+  error: TaskMasterContextError | null;
+  setCurrentProject: (project: TaskMasterProjectInput) => void;
+  refreshTasks: () => Promise<void>;
+  refreshMCPStatus: () => Promise<void>;
+  clearError: () => void;
+};
+
+
+//----------------- PROJECTSSTATECONTEXT CONTRACTS ------------
+
+/** Shared contract for ProjectsStateContext state and its consumers. */
+type ProjectsState = ProjectWorkspaceState;
+
+/** Shared contract for ProjectsStateContext state and its consumers. */
+export type ProjectSidebarState = Pick<
+  ProjectsState,
+  'sidebarOpen' | 'setSidebarOpen' | 'sidebarSharedProps'
+>;
+
+/** Shared contract for ProjectsStateContext state and its consumers. */
+export type ProjectMainState = Pick<
+  ProjectsState,
+  | 'selectedProject'
+  | 'selectedSession'
+  | 'activeTab'
+  | 'setActiveTab'
+  | 'setSidebarOpen'
+  | 'isLoadingProjects'
+  | 'openSettings'
+  | 'externalMessageUpdate'
+  | 'newSessionTrigger'
+  | 'registerOptimisticSession'
+  | 'handleProjectSelect'
+  | 'refreshProjectsSilently'
+  | 'renameSession'
+>;
+
+/** Shared contract for ProjectsStateContext state and its consumers. */
+export type ProjectCommandState = Pick<
+  ProjectsState,
+  'selectedProject' | 'handleNewSession' | 'openSettings' | 'setActiveTab'
+>;
+
+/** Shared contract for ProjectsStateContext state and its consumers. */
+export type ProjectEffectsState = Pick<
+  ProjectsState,
+  'openSettings' | 'refreshProjectsSilently' | 'setActiveTab' | 'setSidebarOpen'
+>;
+
+/** Shared contract for ProjectsStateContext state and its consumers. */
+export type ProjectActiveSessionState = {
+  activeSessionId: string | null;
+};
+
+
+//----------------- WEBSOCKETCONTEXT CONTRACTS ------------
+
+/** Shared contract for WebSocketContext state and its consumers. */
+export type ServerEventListener = (event: ServerEvent) => void;
+
+/** Shared contract for WebSocketContext state and its consumers. */
+export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
+
+/** Shared contract for WebSocketContext state and its consumers. */
+export type WebSocketContextType = {
+  ws: WebSocket | null;
+  /** True means the frame reached the local socket; it does not acknowledge server admission. */
+  sendMessage: (message: unknown) => boolean;
+  /**
+   * Subscribes to every websocket frame. Returns an unsubscribe function.
+   *
+   * This is the primary consumption API: events are dispatched synchronously
+   * to every listener, so rapid back-to-back frames cannot be coalesced or
+   * dropped. Frames are deliberately not copied into React state; each
+   * listener updates only the state owned by the feature that handles it.
+   */
+  subscribe: (listener: ServerEventListener) => () => void;
+  isConnected: boolean;
+  /**
+   * Lets the UI tell a lost connection (`disconnected`, reconnecting every few
+   * seconds) apart from the first handshake (`connecting`), so it can show the
+   * former without flashing on every page load. A socket the provider replaces
+   * on purpose, such as on a token refresh, reports `connecting` until the new
+   * one opens, never `disconnected`.
+   */
+  connectionStatus: ConnectionStatus;
+};
+
+
+//----------------- CONTEXTMENU CONTRACTS ------------
+
+/** Shared contract for ContextMenu state and its consumers. */
+export type MenuEvent = MouseEvent | ReactMouseEvent<HTMLElement>;
+
+/** Shared contract for ContextMenu state and its consumers. */
+export type OpenMenu = (event: MenuEvent, items?: ActionMenuItem[], options?: { includeGeneric?: boolean }) => void;
+
+
+//----------------- PERMISSIONCONTEXT CONTRACTS ------------
+
+/** Shared contract for PermissionContext state and its consumers. */
+export type PermissionContextValue = {
+  pendingPermissionRequests: PendingPermissionRequest[];
+  handlePermissionDecision: (
+    requestIds: string | string[],
+    decision: { allow?: boolean; message?: string; rememberEntry?: string | null; updatedInput?: unknown },
+  ) => void;
+};
+
+//----------------- WORKSPACE GIT SUMMARY ------------
+/** Compact project Git state shown in the workspace header; counts never include diffs or commit bodies. */
+export type WorkspaceGitSummary = { isRepository: boolean; changedFiles: number; ahead: number; unpublished?: boolean };

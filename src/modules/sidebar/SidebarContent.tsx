@@ -1,14 +1,15 @@
-import { type ReactNode } from 'react';
-import { Activity, Archive, Folder, MessageSquare, RotateCcw, Search, Trash2 } from 'lucide-react';
 import type { TFunction } from 'i18next';
+import { Activity, Folder, MessageSquare, Search } from 'lucide-react';
+import { type ReactNode } from 'react';
 
-import { ScrollArea } from '@/shared/ui';
-import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationSearchResults, Project, RecentConversationListItem, ReleaseInfo, SearchProgress, SidebarProjectListProps, SidebarSearchMode } from '@/shared/types';
-import { formatCompactAge, getAllSessions } from '@/modules/sidebar/utils/sidebarProjectFormatting';
+import { SidebarSessionCollection } from '@/modules/sidebar/SidebarSessionCollection';
 import SidebarFooter from '@/modules/sidebar/SidebarFooter';
 import SidebarHeader from '@/modules/sidebar/SidebarHeader';
 import SidebarProjectList from '@/modules/sidebar/SidebarProjectList';
 import SidebarRecentConversations from '@/modules/sidebar/SidebarRecentConversations';
+import { formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
+import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationSearchResults, Project, RecentConversationListItem, ReleaseInfo, SearchProgress, SidebarProjectListProps, SidebarSearchMode } from '@/shared/types';
+import { ScrollArea } from '@/shared/ui';
 
 function HighlightedSnippet({ snippet, highlights }: { snippet: string; highlights: { start: number; end: number }[] }) {
   const parts: ReactNode[] = [];
@@ -34,53 +35,6 @@ function HighlightedSnippet({ snippet, highlights }: { snippet: string; highligh
   );
 }
 
-type ArchivedSessionGroup = {
-  key: string;
-  projectId: string | null;
-  projectDisplayName: string;
-  projectPath: string | null;
-  isProjectArchived: boolean;
-  sessions: ArchivedSessionListItem[];
-  latestActivity: string | null;
-};
-
-/**
- * Groups archived sessions by project metadata so the archive view preserves
- * the same mental model as the active sidebar: projects first, then sessions.
- */
-function groupArchivedSessionsByProject(sessions: ArchivedSessionListItem[]): ArchivedSessionGroup[] {
-  const groups = new Map<string, ArchivedSessionGroup>();
-
-  for (const session of sessions) {
-    const key = session.projectId ?? session.projectPath ?? `session:${session.sessionId}`;
-    const existingGroup = groups.get(key);
-
-    if (existingGroup) {
-      existingGroup.sessions.push(session);
-      if (!existingGroup.latestActivity || (session.lastActivity && session.lastActivity > existingGroup.latestActivity)) {
-        existingGroup.latestActivity = session.lastActivity;
-      }
-      continue;
-    }
-
-    groups.set(key, {
-      key,
-      projectId: session.projectId,
-      projectDisplayName: session.projectDisplayName,
-      projectPath: session.projectPath,
-      isProjectArchived: session.isProjectArchived,
-      sessions: [session],
-      latestActivity: session.lastActivity,
-    });
-  }
-
-  return [...groups.values()].sort((groupA, groupB) => {
-    const a = groupA.latestActivity ?? '';
-    const b = groupB.latestActivity ?? '';
-    return b.localeCompare(a);
-  });
-}
-
 type SidebarContentProps = {
   isPWA: boolean;
   isMobile: boolean;
@@ -89,6 +43,9 @@ type SidebarContentProps = {
   runningSessionsCount: number;
   archivedProjects: ArchivedProjectListItem[];
   archivedSessions: ArchivedSessionListItem[];
+  stashedProjects?: ArchivedProjectListItem[];
+  stashedSessions?: ArchivedSessionListItem[];
+  stashedUnavailable?:boolean;
   archivedSessionsCount: number;
   isArchivedSessionsLoading: boolean;
   recentConversations: RecentConversationListItem[];
@@ -135,6 +92,9 @@ export default function SidebarContent({
   runningSessionsCount,
   archivedProjects,
   archivedSessions,
+  stashedSessions = [],
+  stashedProjects = [],
+  stashedUnavailable=false,
   archivedSessionsCount,
   isArchivedSessionsLoading,
   recentConversations,
@@ -151,12 +111,9 @@ export default function SidebarContent({
   conversationResults,
   isSearching,
   searchProgress,
-  onRestoreArchivedProject,
   onLoadMoreRecentConversations,
   onRetryRecentConversations,
   onArchivedSessionClick,
-  onRestoreArchivedSession,
-  onDeleteArchivedSession,
   onConversationResultClick,
   onCreateProject,
   onCollapseSidebar,
@@ -174,8 +131,6 @@ export default function SidebarContent({
     conversationResults
     && (conversationResults.titleResults.length > 0 || conversationResults.results.length > 0),
   );
-  const groupedArchivedSessions = groupArchivedSessionsByProject(archivedSessions);
-  const visibleArchivedItemsCount = archivedProjects.length + archivedSessions.length;
   const isRenamingOnMobile = isMobile && projectListProps.activeRename !== null;
 
   return (
@@ -365,6 +320,10 @@ export default function SidebarContent({
               )}
             </div>
           ) : null
+        ) : searchMode === 'stashed' && stashedUnavailable ? (<div role="alert" className="px-4 py-6 text-sm text-muted-foreground">Stashed 暂不可用。请确认后端在线，并手动重启已部署新版本的后端。</div>) : searchMode === 'stashed' || searchMode === 'archived' ? (
+          <SidebarSessionCollection sessions={searchMode==='stashed'?stashedSessions:archivedSessions}
+            archivedProjects={searchMode==='archived'?archivedProjects:stashedProjects}
+            projectListProps={projectListProps} onOpen={onArchivedSessionClick} loading={isArchivedSessionsLoading} query={searchFilter} />
         ) : searchMode === 'conversations' ? (
           <SidebarRecentConversations
             conversations={recentConversations}
@@ -412,208 +371,6 @@ export default function SidebarContent({
                 </span>
               </div>
               <SidebarProjectList {...projectListProps} />
-            </div>
-          )
-        ) : searchMode === 'archived' ? (
-          isArchivedSessionsLoading ? (
-            <div className="space-y-2 px-2 py-1" aria-live="polite" aria-busy="true">
-              <div className="flex items-center gap-2 px-1 py-2">
-                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-muted/70">
-                  <div className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-muted-foreground/40 border-t-muted-foreground" />
-                </div>
-                <div>
-                  <h3 className="text-xs font-medium text-foreground">
-                    {t('archived.loadingTitle', 'Loading archive...')}
-                  </h3>
-                  <p className="text-[11px] text-muted-foreground">
-                    {t('archived.loadingDescription', 'Fetching hidden workspaces and sessions you can restore later.')}
-                  </p>
-                </div>
-              </div>
-              {[0, 1].map((skeleton) => (
-                <div key={skeleton} className="animate-pulse rounded-xl border border-border/50 bg-card/40 p-3">
-                  <div className="flex items-center gap-2.5">
-                    <div className="h-8 w-8 rounded-lg bg-muted" />
-                    <div className="min-w-0 flex-1 space-y-2">
-                      <div className="h-3 w-2/3 rounded bg-muted" />
-                      <div className="h-2.5 w-5/6 rounded bg-muted/70" />
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : archivedProjects.length === 0 && groupedArchivedSessions.length === 0 ? (
-            <div className="px-3 py-8 text-center">
-              <div className="mx-auto max-w-[240px] rounded-2xl border border-dashed border-border/80 bg-muted/20 px-5 py-7">
-                <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-border/70 bg-background shadow-sm">
-                  <Archive className="h-[18px] w-[18px] text-muted-foreground" />
-                </div>
-                <h3 className="text-sm font-medium text-foreground">
-                  {archivedSessionsCount > 0
-                    ? t('archived.noMatchingSessions', 'No matching archived items')
-                    : t('archived.emptyTitle', 'No archived items')}
-                </h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                  {archivedSessionsCount > 0
-                    ? t('archived.tryDifferentSearch', 'Try a different search term.')
-                    : t('archived.emptyDescription', 'Archived workspaces and sessions will appear here when you hide them from the active list.')}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-1 px-2 pb-3">
-              <div className="flex items-center justify-between px-1 pb-0.5 pt-0.5">
-                <div className="flex items-center gap-2">
-                  <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground">
-                    <Archive className="h-3.5 w-3.5" />
-                  </span>
-                  <h2 className="text-xs font-medium text-foreground">{t('archived.title', 'Archive')}</h2>
-                </div>
-                <span
-                  className="text-[10px] tabular-nums text-muted-foreground"
-                  title={visibleArchivedItemsCount !== archivedSessionsCount
-                    ? `${visibleArchivedItemsCount} of ${archivedSessionsCount}`
-                    : undefined}
-                >
-                  {visibleArchivedItemsCount !== archivedSessionsCount
-                    ? `${visibleArchivedItemsCount}/${archivedSessionsCount}`
-                    : archivedSessionsCount}
-                </span>
-              </div>
-              {archivedProjects.map((project) => {
-                const projectSessions = getAllSessions(project);
-
-                return (
-                  <section
-                    key={project.projectId}
-                    className="group/archive"
-                  >
-                    <div className="flex h-9 items-center gap-2 rounded-lg px-2 transition-colors hover:bg-accent/60">
-                      <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center text-muted-foreground">
-                        <Folder className="h-3 w-3" />
-                      </span>
-                      <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground" title={project.fullPath}>{project.displayName}</h3>
-                      {projectSessions.length > 0 && <span className="text-[10px] tabular-nums text-muted-foreground">{projectSessions.length}</span>}
-                      <button
-                        className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        onClick={() => onRestoreArchivedProject(project.projectId)}
-                        title={t('archived.restoreProject', 'Restore workspace')}
-                        aria-label={`${t('archived.restoreProject', 'Restore workspace')}: ${project.displayName}`}
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                      </button>
-                    </div>
-                    {projectSessions.length > 0 && (
-                      <div className="ml-3 border-l border-border/60 pl-2">
-                        {projectSessions.map((session) => (
-                          <button
-                            key={String(session.id)}
-                            className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                            onClick={() => onArchivedSessionClick({
-                              sessionId: String(session.id),
-                              provider: session.__provider,
-                              projectId: project.projectId,
-                              projectPath: project.fullPath,
-                              projectDisplayName: project.displayName,
-                              sessionTitle:
-                                (typeof session.summary === 'string' && session.summary.trim().length > 0
-                                  ? session.summary
-                                  : typeof session.name === 'string' && session.name.trim().length > 0
-                                    ? session.name
-                                    : String(session.id)),
-                              createdAt: typeof session.created_at === 'string' ? session.created_at : null,
-                              updatedAt: typeof session.updated_at === 'string' ? session.updated_at : null,
-                              lastActivity:
-                                typeof session.lastActivity === 'string'
-                                  ? session.lastActivity
-                                  : typeof session.updated_at === 'string'
-                                    ? session.updated_at
-                                    : typeof session.created_at === 'string'
-                                      ? session.created_at
-                                      : null,
-                              isProjectArchived: true,
-                            })}
-                          >
-                            <div className="flex min-w-0 flex-1 items-center gap-2">
-                              <p className="min-w-0 flex-1 truncate text-xs text-foreground">
-                                {(typeof session.summary === 'string' && session.summary.trim().length > 0
-                                  ? session.summary
-                                  : typeof session.name === 'string' && session.name.trim().length > 0
-                                    ? session.name
-                                    : String(session.id))}
-                              </p>
-                              <div className="shrink-0 text-[10px] tabular-nums text-muted-foreground/70">
-                                  {formatCompactAge(
-                                    typeof session.lastActivity === 'string'
-                                      ? session.lastActivity
-                                      : typeof session.updated_at === 'string'
-                                        ? session.updated_at
-                                        : typeof session.created_at === 'string'
-                                          ? session.created_at
-                                          : null,
-                                    projectListProps.currentTime,
-                                  )}
-                              </div>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                );
-              })}
-              {groupedArchivedSessions.map((group) => (
-                <section
-                  key={group.key}
-                  className="group/archive"
-                >
-                  <div className="flex h-9 items-center gap-2 rounded-lg px-2 transition-colors hover:bg-accent/60">
-                    <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center text-muted-foreground">
-                      <Folder className="h-3 w-3" />
-                    </span>
-                    <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground" title={group.projectPath ?? group.projectDisplayName}>{group.projectDisplayName}</h3>
-                    <span className="text-[10px] tabular-nums text-muted-foreground">{group.sessions.length}</span>
-                  </div>
-                  <div className="ml-3 border-l border-border/60 pl-2">
-                    {group.sessions.map((session) => (
-                      <div
-                        key={session.sessionId}
-                        className="group/session flex h-9 items-center gap-1 rounded-lg px-2 transition-colors hover:bg-accent/60"
-                      >
-                        <button
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          onClick={() => onArchivedSessionClick(session)}
-                        >
-                          <div className="flex min-w-0 flex-1 items-center gap-2">
-                            <p className="min-w-0 flex-1 truncate text-xs text-foreground">
-                              {session.sessionTitle}
-                            </p>
-                            {session.lastActivity && <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/70">{formatCompactAge(session.lastActivity, projectListProps.currentTime)}</span>}
-                          </div>
-                        </button>
-                        <div className="flex flex-shrink-0 items-center gap-0.5">
-                          <button
-                            className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-emerald-500/10 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 dark:hover:text-emerald-300"
-                            onClick={() => onRestoreArchivedSession(session.sessionId)}
-                            title={t('archived.restore', 'Restore session')}
-                            aria-label={`${t('archived.restore', 'Restore session')}: ${session.sessionTitle}`}
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground/60 transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40"
-                            onClick={() => onDeleteArchivedSession(session)}
-                            title={t('archived.deletePermanently', 'Delete permanently')}
-                            aria-label={`${t('archived.deletePermanently', 'Delete permanently')}: ${session.sessionTitle}`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              ))}
             </div>
           )
         ) : (

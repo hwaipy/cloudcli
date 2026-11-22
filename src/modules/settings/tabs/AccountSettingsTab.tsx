@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useAuth } from '@/modules/auth';
@@ -50,7 +50,15 @@ export default function AccountSettingsTab() {
   const [avatarPending, setAvatarPending] = useState(false);
   const [avatarError, setAvatarError] = useState('');
 
-  useEffect(() => { setUsername(user?.username ?? ''); }, [user?.username]);
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [user?.username];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => { setUsername(user?.username ?? '');
+    })();
+  }
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

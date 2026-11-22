@@ -1,7 +1,8 @@
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import { MessageSendAnimationProvider, rememberMessageSendOrigin, useMessageSendAnimation } from '@/modules/chat/context/MessageSendAnimationContext';
+import { rememberMessageSendOrigin, useMessageSendAnimation } from '@/modules/chat/context/MessageSendAnimationContext';
+import { MessageSendAnimationProvider } from '@/modules/chat/context/MessageSendAnimationProvider';
 
 const animations: Array<{ cancel: ReturnType<typeof vi.fn>; onfinish: (() => void) | null; oncancel: (() => void) | null }> = [];
 const animate = vi.fn((_frames: Keyframe[], _options: KeyframeAnimationOptions) => {

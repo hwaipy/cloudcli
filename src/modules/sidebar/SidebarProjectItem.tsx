@@ -1,14 +1,17 @@
-import { memo, useEffect, useRef } from 'react';
-import { Check, ChevronDown, ChevronRight, Edit3, Folder, MoreHorizontal, Plus, Star, Trash2, X } from 'lucide-react';
 import type { TFunction } from 'i18next';
+import { Check, ChevronDown, ChevronRight, Edit3, Folder, FolderSearch, Plus, Trash2, X } from 'lucide-react';
+import { memo, useEffect, useRef, useState } from 'react';
 
-import { ActionMenu, buttonVariants, useAppContextMenu } from '@/shared/ui';
-import { cn, copyTextToClipboard } from '@/shared/utils';
-import type { LLMProvider, MCPServerStatus, Project, ProjectSession, SessionWithProvider, SidebarSessionSelection } from '@/shared/types';
-import { getTaskIndicatorStatus } from '@/modules/sidebar/utils/sidebarProjectFormatting';
-import TaskIndicator from '@/modules/sidebar/TaskIndicator';
+import { useSessionFilingMenu } from '@/modules/sidebar/context/SessionFilingContext';
+import { ProjectPathDialog } from '@/modules/sidebar/modals/ProjectPathDialog';
 import SidebarProjectSessions from '@/modules/sidebar/SidebarProjectSessions';
+import SidebarRowOptions from '@/modules/sidebar/SidebarRowOptions';
+import TaskIndicator from '@/modules/sidebar/TaskIndicator';
 import { useCompactSidebar } from '@/modules/sidebar/hooks/useCompactSidebar';
+import { getTaskIndicatorStatus } from '@/modules/sidebar/utils/sidebarProjectFormatting';
+import type { LLMProvider, MCPServerStatus, Project, ProjectSession, SessionWithProvider, SidebarSessionSelection } from '@/shared/types';
+import { buttonVariants, useAppContextMenu } from '@/shared/ui';
+import { cn } from '@/shared/utils';
 
 type SidebarProjectItemProps = {
   project: Project;
@@ -81,7 +84,6 @@ function SidebarProjectItem({
   onRenameDraftChange,
   onToggleProject,
   onProjectSelect,
-  onToggleStarProject,
   onStartEditingProject,
   onCancelEditingProject,
   onSaveProjectName,
@@ -131,15 +133,17 @@ function SidebarProjectItem({
   }, [isEditing]);
 
   const isCompact = useCompactSidebar();
+  // Opening project details is independent of expanding the folder or selecting a session.
+  const [isPathOpen, setIsPathOpen] = useState(false);
 
   const toggleProject = () => onToggleProject(project.projectId);
-  const toggleStarProject = () => onToggleStarProject(project.projectId);
 
   const saveProjectName = () => {
     onSaveProjectName(project.projectId, renameDraft);
   };
 
-  const projectMenuItems = [
+  const filingItems=useSessionFilingMenu(sessions.map(session=>session.id),project);
+  const projectActions = [
     {
       key: 'new-session',
       label: t('sessions.newSession'),
@@ -152,29 +156,28 @@ function SidebarProjectItem({
       icon: Edit3,
       onSelect: () => onStartEditingProject(project),
     },
-    {
-      key: 'favorite',
-      label: t(isStarred ? 'tooltips.removeFromFavorites' : 'tooltips.addToFavorites'),
-      icon: Star,
-      onSelect: toggleStarProject,
-    },
-    {
-      key: 'delete',
-      label: t('projects.delete'),
-      icon: Trash2,
-      isDanger: true,
-      showDividerBefore: true,
-      onSelect: () => onDeleteProject(project),
-    },
+  ];
+  const deleteProjectAction = {
+    key: 'delete',
+    label: t('projects.delete'),
+    icon: Trash2,
+    isDanger: true,
+    showDividerBefore: true,
+    onSelect: () => onDeleteProject(project),
+  };
+  const projectMenuItems = [
+    ...projectActions,
+    { key: 'view-path', label: '项目信息', icon: FolderSearch, onSelect: () => setIsPathOpen(true) },
+    ...filingItems,
+    deleteProjectAction,
   ];
 
   return (
     <div className={cn(isDeleting && 'opacity-50 pointer-events-none')}>
-      <div className="sticky top-0 z-10 bg-background/80 backdrop-blur-sm" onContextMenu={(event) => openContextMenu(event, [
-        ...projectMenuItems,
-        { key: 'toggle', label: isExpanded ? '收起项目' : '展开项目', onSelect: toggleProject },
-        { key: 'copy-path', label: '复制项目路径', onSelect: async () => { if (!await copyTextToClipboard(project.fullPath)) throw new Error('复制失败'); } },
-      ])}>
+      <div className="sticky top-0 z-10 bg-background/80 backdrop-blur-sm" onContextMenu={(event) => {
+        if (event.target instanceof Element && event.target.closest('input,textarea,[contenteditable="true"]')) return;
+        openContextMenu(event, projectMenuItems, { includeGeneric: false });
+      }}>
         {isCompact && (
         <div>
           <div
@@ -250,20 +253,12 @@ function SidebarProjectItem({
                   <>
                     {tasksEnabled && <TaskIndicator status={taskStatus} size="xs" className="shrink-0" />}
                     <span className="text-[11px] tabular-nums text-muted-foreground" aria-label={sessionCountDisplay}>{sessionCountDisplay}</span>
-                    <div onClick={(event) => event.stopPropagation()}>
-                      <ActionMenu
-                        label={t('projects.actions')}
-                        ariaLabel={`${project.displayName}: ${t('projects.actions')}`}
-                        icon={MoreHorizontal}
-                        iconOnly
-                        portal
-                        variant="ghost"
-                        size="icon"
-                        triggerClassName="h-8 w-8 rounded-lg text-muted-foreground hover:bg-muted"
-                        menuClassName="w-[260px] rounded-xl p-1.5 shadow-xl"
-                        items={projectMenuItems}
-                      />
-                    </div>
+                    <SidebarRowOptions
+                      label={t('projects.actions')}
+                      ariaLabel={`${project.displayName}: ${t('projects.actions')}`}
+                      items={projectMenuItems}
+                      sheet={{ name: project.displayName, groupLabel: t('projects.actions') }}
+                    />
 
                     <div className="flex h-6 w-6 items-center justify-center text-muted-foreground">
                       {isExpanded ? (
@@ -374,16 +369,9 @@ function SidebarProjectItem({
         </div>
         {!isEditing && (
           <div className="absolute right-2 top-1/2 -translate-y-1/2">
-            <ActionMenu
+            <SidebarRowOptions
               label={t('projects.actions')}
               ariaLabel={`${project.displayName}: ${t('projects.actions')}`}
-              icon={MoreHorizontal}
-              iconOnly
-              portal
-              variant="ghost"
-              size="icon"
-              triggerClassName="h-7 w-7 text-muted-foreground opacity-70 hover:bg-muted hover:opacity-100"
-              menuClassName="w-[260px] rounded-xl p-1.5 shadow-xl"
               items={projectMenuItems}
             />
           </div>
@@ -391,6 +379,8 @@ function SidebarProjectItem({
         </div>
         )}
       </div>
+
+      {isPathOpen && <ProjectPathDialog project={project} onClose={() => setIsPathOpen(false)} />}
 
       <SidebarProjectSessions
         key={project.projectId}

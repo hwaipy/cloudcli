@@ -3,7 +3,6 @@ import type { FormEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { usePaletteOps } from '@/modules/command-palette';
-
 import type { BackendSettingsTarget } from '@/shared/types';
 import { api, readApiJson } from '@/shared/api';
 
@@ -52,6 +51,7 @@ export default function HubBackendsSettingsTab({ canManage = true, renderSetting
     }
   }, [canManage]);
 
+  // eslint-disable-next-line react/set-state-in-effect -- Initialize the authenticated backend registry and its loading/error state.
   useEffect(() => { void loadBackends(); }, [loadBackends]);
 
   const showIssuedKey = (result: { backend: { id: string; name: string }; key: string }) => {
@@ -185,7 +185,7 @@ export default function HubBackendsSettingsTab({ canManage = true, renderSetting
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <input type="color" name="color" aria-label={t('backends.colorLabel')} defaultValue={backend.color || '#3b82f6'} className="h-8 w-8 shrink-0 cursor-pointer rounded border-0 bg-transparent p-0" />
-                <input name="name" aria-label={t('backends.nameLabel')} defaultValue={backend.name} required maxLength={100} className="min-w-0 w-full rounded-md border border-border bg-background px-2 py-1 font-medium" />
+                <input name="name" aria-label={t('backends.nameLabel')} defaultValue={backend.name} required maxLength={100} className="w-full min-w-0 rounded-md border border-border bg-background px-2 py-1 font-medium" />
               </div>
               <div className="break-all text-xs text-muted-foreground">{backend.id} · {backend.online ? t('backends.online') : t('backends.offline')}</div>
             </div>

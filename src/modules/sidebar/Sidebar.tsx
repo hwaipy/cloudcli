@@ -1,17 +1,20 @@
-import { memo, useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
-import { useVersionCheck } from '@/shared/hooks/useVersionCheck';
-import { useUiPreferences, useSetUiPreference } from '@/shared/context/UiPreferencesContext';
-import { useSidebarController } from '@/modules/sidebar/hooks/useSidebarController';
-import { useTaskMaster, useTasksSettings } from '@/modules/task-master';
+import { SessionFilingContext } from '@/modules/sidebar/context/SessionFilingContext';
+import { api } from '@/shared/api';
+import type { SessionListState, LLMProvider, LoadingProgress, MCPServerStatus, Project, ProjectSession, SidebarProjectListProps } from '@/shared/types';
+import { clearDesktopSessionNotifications } from '@/shared/utils';
 import { usePaletteOps } from '@/modules/command-palette';
-import { useBackgroundSessionIdSet, useBusySessionIdSet } from '@/shared/context/SessionProtectionContext';
-import type { LLMProvider, LoadingProgress, MCPServerStatus, Project, ProjectSession, SidebarProjectListProps } from '@/shared/types';
+import { useSidebarController } from '@/modules/sidebar/hooks/useSidebarController';
 import SidebarCollapsed from '@/modules/sidebar/SidebarCollapsed';
 import SidebarContent from '@/modules/sidebar/SidebarContent';
 import SidebarModals from '@/modules/sidebar/SidebarModals';
+import { useTaskMaster, useTasksSettings } from '@/modules/task-master';
+import { useBackgroundSessionIdSet, useBusySessionIdSet } from '@/shared/context/SessionProtectionContext';
+import { useSetUiPreference, useUiPreferences } from '@/shared/context/UiPreferencesContext';
+import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
+import { useVersionCheck } from '@/shared/hooks/useVersionCheck';
 
 type SidebarProps = {
   projects: Project[];
@@ -100,6 +103,10 @@ function Sidebar({
     filteredProjects,
     archivedProjects,
     archivedSessions,
+    stashedSessions,
+    stashedProjects,
+    stashedUnavailable,
+    refreshSessionCollections,
     archivedSessionsCount,
     isArchivedSessionsLoading,
     recentConversations,
@@ -242,8 +249,27 @@ function Sidebar({
     t,
   };
 
+  const moveSessions=useCallback(async(ids:string[],state:SessionListState)=>{
+    const results=await Promise.allSettled(ids.map(async id=>{
+      const response=await api.setSessionListState(id,state);
+      if(response.ok && state==='archived')clearDesktopSessionNotifications([id]);
+      if(!response.ok)throw new Error(`会话状态调整失败（HTTP ${response.status}）。若后端尚未重启，请先重启对应后端。`);
+    }));
+    await Promise.all([Promise.resolve(onRefresh()),refreshSessionCollections()]);
+    const failures=results.filter(result=>result.status==='rejected');
+    if(failures.length)alert(`${failures.length} 条会话未能移动。${(failures[0] as PromiseRejectedResult).reason?.message??''}`);
+  },[onRefresh,refreshSessionCollections]);
+  const moveProject = useCallback(async (id: string, state: SessionListState) => {
+    try {
+      const response = await api.setProjectListState(id, state);
+      if (!response.ok) throw new Error(`移动项目失败（HTTP ${response.status}），请确认后端已更新并重启。`);
+      await Promise.all([Promise.resolve(onRefresh()), refreshSessionCollections()]);
+    } catch (error) { alert(error instanceof Error ? error.message : '移动项目失败'); }
+  }, [onRefresh, refreshSessionCollections]);
+  const filing=useMemo(()=>({state:(searchMode==='stashed'?'stashed':searchMode==='archived'?'archived':'project') as SessionListState,move:moveSessions,moveProject,restoreProject:restoreArchivedProject}),[searchMode,moveSessions,moveProject,restoreArchivedProject]);
+
   return (
-    <>
+    <SessionFilingContext.Provider value={filing}>
         <SidebarModals
           projects={projects}
         showSettings={showSettings}
@@ -285,6 +311,9 @@ function Sidebar({
             runningSessionsCount={runningSessionsCount}
             archivedProjects={archivedProjects}
             archivedSessions={archivedSessions}
+            stashedSessions={stashedSessions}
+            stashedProjects={stashedProjects}
+            stashedUnavailable={stashedUnavailable}
             archivedSessionsCount={archivedSessionsCount}
             isArchivedSessionsLoading={isArchivedSessionsLoading}
             recentConversations={recentConversations}
@@ -357,7 +386,7 @@ function Sidebar({
         </>
       )}
 
-    </>
+    </SessionFilingContext.Provider>
   );
 }
 

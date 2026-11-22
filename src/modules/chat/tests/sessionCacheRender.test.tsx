@@ -1,6 +1,7 @@
 import { memo, useEffect } from 'react';
-import { act, render } from '@testing-library/react';
+import { act, render, renderHook } from '@testing-library/react';
 import { expect, it } from 'vitest';
+
 import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
 
 it('keeps a memoized chat live while its workspace-owned cache survives remounts', () => {
@@ -30,4 +31,12 @@ it('keeps a memoized chat live while its workspace-owned cache survives remounts
     content: 'final delta', timestamp: '2026-11-05T00:00:01Z',
   }));
   expect(view.container.textContent).toBe('final delta');
+});
+
+it('releasing a hidden view cannot detach the active session from store notifications',()=>{
+ let renders=0;const {result}=renderHook(()=>{renders++;return useSessionStore();});
+ act(()=>{result.current.setActiveSession('a');result.current.setActiveSession('b');result.current.setActiveSession(null,'a');});
+ const before=renders;
+ act(()=>result.current.appendRealtime('b',{id:'b-message',kind:'text',role:'assistant',provider:'codex',sessionId:'b',timestamp:'2026-11-20T00:00:00Z',content:'new text'}));
+ expect(renders).toBeGreaterThan(before);
 });

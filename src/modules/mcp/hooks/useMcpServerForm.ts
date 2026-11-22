@@ -1,16 +1,9 @@
-import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { formatKeyValueLines, getErrorMessage, getProjectPath, isMcpTransport, parseKeyValueLines, parseListLines } from '@/modules/mcp/utils/mcpFormatting';
 import { MCP_SUPPORTED_SCOPES, MCP_SUPPORTED_TRANSPORTS } from '@/shared/constants';
 import type { McpFormState, McpProject, McpProvider, McpScope, McpTransport, ProviderMcpServer } from '@/shared/types';
-import {
-  formatKeyValueLines,
-  getErrorMessage,
-  getProjectPath,
-  isMcpTransport,
-  parseKeyValueLines,
-  parseListLines,
-} from '@/modules/mcp/utils/mcpFormatting';
 
 type UseMcpServerFormArgs = {
   provider: McpProvider;
@@ -125,7 +118,13 @@ export function useMcpServerForm({
   // The modal is mounted only while open, so this runs on mount and whenever the
   // edit target changes. The state initializers above already produce the blank
   // form; this exists to load an existing server into it.
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [editingServer, provider, supportedScopes, supportedTransports];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     setJsonValidationError('');
     if (editingServer) {
       const nextFormData = createFormStateFromServer(provider, editingServer, supportedScopes, supportedTransports);
@@ -137,7 +136,9 @@ export function useMcpServerForm({
     const nextFormData = cloneDefaultForm(provider, supportedScopes, supportedTransports);
     setFormData(nextFormData);
     setMultilineText(createMultilineTextFromForm(nextFormData));
-  }, [editingServer, provider, supportedScopes, supportedTransports]);
+
+    })();
+  }
 
   const projectOptions = useMemo(() => (
     currentProjects

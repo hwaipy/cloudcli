@@ -191,7 +191,7 @@ export default function SidebarProjectSessions({
       ) : (
         <>
           <div data-session-expansion={isPreview ? 'preview' : 'full'}
-            className="-ml-2 grid min-w-0 grid-cols-1 auto-rows-[2rem] gap-[0.1rem] overflow-hidden pl-2 transition-[max-height] duration-300 ease-in-out motion-reduce:transition-none"
+            className="-ml-2 grid min-w-0 auto-rows-[2rem] grid-cols-1 gap-[0.1rem] overflow-hidden pl-2 transition-[max-height] duration-300 ease-in-out motion-reduce:transition-none"
             style={isPreview ? { maxHeight: `calc(${PREVIEW_SESSION_COUNT + 0.5} * 2.1rem)`, maskImage: 'linear-gradient(to bottom, black calc(100% - 1.6rem), transparent 100%)' } : { maxHeight: `${sessions.length * 2.1}rem` }}>
           {(isPreview ? sessions.slice(0, PREVIEW_SESSION_COUNT + 1) : sessions).map((session, index) => (
             <div key={session.id} className="min-w-0" {...(isPreview && index === PREVIEW_SESSION_COUNT ? { inert: '' } : {})}>

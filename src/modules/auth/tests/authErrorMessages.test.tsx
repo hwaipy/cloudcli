@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import '@/modules/i18n';
-import { AuthProvider } from '@/modules/auth/context/AuthContext';
+import { AuthProvider } from '@/modules/auth/context/AuthProvider';
 import LoginForm from '@/modules/auth/LoginForm';
 import SetupForm from '@/modules/auth/SetupForm';
 

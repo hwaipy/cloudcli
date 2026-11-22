@@ -45,7 +45,7 @@ type ServerEventListener = (event: { kind: string }) => void;
 
 const listeners = new Set<ServerEventListener>();
 
-const renderProjectsState = async (wrapper?: (props: { children: ReactNode }) => ReactNode) => {
+const renderProjectsState = async (wrapper?: (props: { children: ReactNode }) => ReactNode, mobile = false) => {
   const { useProjectsState } = await import(
     '@/modules/project-workspace/hooks/useProjectsState'
   );
@@ -59,7 +59,7 @@ const renderProjectsState = async (wrapper?: (props: { children: ReactNode }) =>
           listeners.add(listener);
           return () => listeners.delete(listener);
         },
-        isMobile: false,
+        isMobile: mobile,
         isSessionProcessing: () => false,
       }),
     wrapper ? { wrapper } : undefined,
@@ -322,4 +322,19 @@ test('refresh revalidates expanded pages and keeps Hub ownership without restori
     assert.equal(projectSessionsResponse.mock.calls[0][2].hubBackendId, 'office');
     assert.equal(projectSessionsResponse.mock.calls[0][1].offset, 2);
   } finally { view.unmount(); }
+});
+
+test('mobile initially reveals the drawer without overriding later navigation dismissal', async () => {
+ const { result } = await renderProjectsState(undefined, true);
+ assert.equal(result.current.sidebarOpen, true);
+ await waitFor(() => assert.equal(result.current.isLoadingProjects, false));
+ await act(async () => result.current.handleSessionSelect({id:'fixture', provider:'codex', __projectId:'other-project'}));
+ assert.equal(result.current.sidebarOpen, false);
+ await act(async () => result.current.refreshProjectsSilently());
+ assert.equal(result.current.sidebarOpen, false);
+});
+
+test('desktop does not start with the mobile project drawer open', async () => {
+ const { result } = await renderProjectsState();
+ assert.equal(result.current.sidebarOpen, false);
 });

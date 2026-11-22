@@ -9,7 +9,7 @@ import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
 import { useChatRealtimeHandlers } from '@/modules/chat/hooks/useChatRealtimeHandlers';
 import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
-import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
+import { UiPreferencesProvider } from '@/shared/context/UiPreferencesProvider';
 import type { ChatMessage, NormalizedMessage, Project, ProjectSession, ServerEvent } from '@/shared/types';
 
 const history = vi.hoisted(() => ({ rows: [] as NormalizedMessage[] }));
@@ -56,7 +56,7 @@ for (const broadcastFirst of [true, false]) test(`phone user bubbles remain sing
   }
   render(<Transcript />);
   await act(async () => {});
-  const accepted: NormalizedMessage = { id: stableId, sessionId: session.id, provider: 'codex', kind: 'text', role: 'user', content: text, timestamp: now };
+  const accepted: NormalizedMessage = { id: stableId, sessionId: session.id, provider: 'codex', kind: 'text', role: 'user', content: text, timestamp: now, sender: { userId: 'user-1', username: 'Alice' } };
   const emit = (row: NormalizedMessage) => listener(row);
   act(() => { if (broadcastFirst) { emit(accepted); fallback(); } else { fallback(); emit(accepted); } });
   assert.equal(screen.getAllByText(text).length, 1);
@@ -66,8 +66,11 @@ for (const broadcastFirst of [true, false]) test(`phone user bubbles remain sing
   history.rows = [{ ...anchored, id: 'codex-history-generated-id' }];
   await act(async () => { await refresh(); });
   await waitFor(() => assert.equal(screen.getAllByText(text).length, 1));
+  assert.ok(screen.getByText('Alice'));
   act(() => emit(anchored));
   assert.equal(screen.getAllByText(text).length, 1, 'a replay after history reconciliation must not recreate the bubble');
-  act(() => emit({ ...anchored, id: 'local_send-mobile-2', transcriptAnchorId: 'native-turn-2' }));
+  act(() => emit({ ...anchored, id: 'local_send-mobile-2', transcriptAnchorId: 'native-turn-2', sender: { userId: 'user-2', username: 'Bob' } }));
   assert.equal(screen.getAllByText(text).length, 2, 'a genuine second same-text send remains visible');
+  assert.ok(screen.getByText('Alice'));
+  assert.ok(screen.getByText('Bob'));
 });

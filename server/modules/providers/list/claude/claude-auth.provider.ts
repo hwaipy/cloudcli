@@ -3,7 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { readClaudeLoginCredentials } from '@/modules/providers/services/claude-login-credentials.service.js';
-
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import type { IProviderAuth } from '@/shared/interfaces.js';
 import type { CliVersionProbe, ProviderAuthStatus, ProviderAuthSubscriptionOverride } from '@/shared/types.js';

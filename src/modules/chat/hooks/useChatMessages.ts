@@ -433,6 +433,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
               timestamp: msg.timestamp,
               images,
               files,
+              sender: msg.sender,
               ...sharedMetadata,
             });
           }
@@ -482,6 +483,8 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
           content: '',
           timestamp: msg.timestamp,
           isToolUse: true,
+          historyToolGroup: msg.historyToolGroup,
+          historyToolDetail: msg.historyToolDetail,
           toolName: msg.toolName,
           toolInput: typeof msg.toolInput === 'string' ? msg.toolInput : JSON.stringify(msg.toolInput ?? '', null, 2),
           toolId: msg.toolId,

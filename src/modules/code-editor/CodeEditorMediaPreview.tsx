@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { api } from '@/shared/api';
-import type { CodeEditorFile,PreviewKind } from '@/shared/types';
+import type { CodeEditorFile, PreviewKind } from '@/shared/types';
 import { getPreviewMimeType } from '@/modules/code-editor/utils/previewableFile';
 
 type CodeEditorMediaPreviewProps = {
@@ -56,6 +56,7 @@ export default function CodeEditorMediaPreview({
 
   useEffect(() => {
     if (!projectId) {
+      // eslint-disable-next-line react/set-state-in-effect -- Reset and acquire a cancellable file preview; cleanup owns its object URL.
       setUrl(null);
       setLoadedKey(null);
       setError(labels.error);

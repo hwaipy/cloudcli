@@ -1,6 +1,6 @@
-import { useBackendApi } from '@/shared/context/BackendApiContext';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { useBackendApi } from '@/shared/context/BackendApiContext';
 import { type api, ApiRequestError, readApiJson } from '@/shared/api';
 import type { AgentProvider, ProviderCliStatus, ProviderCliUpdateResult } from '@/shared/types';
 
@@ -182,7 +182,7 @@ export function useProviderCliVersion(provider: AgentProvider) {
     return () => {
       cancelled = true;
     };
-  }, [provider]);
+  }, [provider, client]);
 
   const runUpdate = useCallback(async () => {
     setUpdating(true);
@@ -204,7 +204,7 @@ export function useProviderCliVersion(provider: AgentProvider) {
     } catch (error) {
       console.error(`Error reloading the ${provider} CLI version:`, error);
     }
-  }, [provider]);
+  }, [provider, client]);
 
   return { status, statusFailed, updating, updateResult, updateError, runUpdate };
 }

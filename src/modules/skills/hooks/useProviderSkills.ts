@@ -1,6 +1,6 @@
-import { useBackendApi } from '@/shared/context/BackendApiContext';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { useBackendApi } from '@/shared/context/BackendApiContext';
 import type { api } from '@/shared/api';
 import type { ProviderSkill, ProviderSkillCreateEntryPayload, SkillsProject, SkillsProvider, SkillsScope } from '@/shared/types';
 
@@ -321,7 +321,7 @@ export function useProviderSkills({ selectedProvider, currentProjects }: UseProv
     setSkills(finalSkills);
     setLoadError(firstError);
     setIsLoadingProjectScopes(false);
-  }, [cacheKey, projectTargets, selectedProvider]);
+  }, [cacheKey, projectTargets, selectedProvider, client]);
 
   const addSkills = useCallback(async (payload: ProviderSkillCreatePayload) => {
     try {
@@ -334,9 +334,10 @@ export function useProviderSkills({ selectedProvider, currentProjects }: UseProv
       setSaveStatus('error');
       throw error;
     }
-  }, [refreshSkills, selectedProvider]);
+  }, [refreshSkills, selectedProvider, client]);
 
   useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- Start the provider-scoped network lifecycle, including its pending/error state.
     void refreshSkills();
 
     return () => {
@@ -344,15 +345,20 @@ export function useProviderSkills({ selectedProvider, currentProjects }: UseProv
     };
   }, [refreshSkills]);
 
-  useEffect(() => {
+  // Prop-scoped edits reset before children render, without a stale passive-effect frame.
+  const resetInputs1 = [selectedProvider];
+  // Remember the inputs whose editable state has already been initialized.
+  const [previousResetInputs1, setPreviousResetInputs1] = useState<readonly unknown[] | null>(null);
+  if (previousResetInputs1 === null || resetInputs1.some((value, index) => !Object.is(value, previousResetInputs1[index]))) {
+    setPreviousResetInputs1(resetInputs1);
+    (() => {
     setSaveStatus(null);
-  }, [selectedProvider]);
+
+    })();
+  }
 
   useEffect(() => {
-    if (saveStatus === null) {
-      return;
-    }
-
+    if (saveStatus === null) return;
     const timer = window.setTimeout(() => setSaveStatus(null), 6000);
     return () => window.clearTimeout(timer);
   }, [saveStatus]);

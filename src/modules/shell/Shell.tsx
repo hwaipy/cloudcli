@@ -161,6 +161,7 @@ export default function Shell({
         clearTimeout(promptCheckTimer.current);
         promptCheckTimer.current = null;
       }
+      // eslint-disable-next-line react/set-state-in-effect -- A disconnected terminal must discard the old process prompt before reconnecting.
       setCliPromptOptions(null);
     }
   }, [isConnected]);

@@ -1,30 +1,31 @@
-import ToolGroupContainer from '@/modules/chat/transcript/ToolGroupContainer';
-import { groupConsecutiveTools, isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
-import { copyTextToClipboard, formatDateTime24 } from '@/shared/utils';
-import { AsyncQuestions } from '@/modules/chat/transcript/AsyncQuestions';
+import { ChevronRightIcon, GitBranchIcon, PencilIcon } from 'lucide-react';
 import { memo, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronRightIcon, GitBranchIcon, PencilIcon } from 'lucide-react';
 
-import { useMessageSendAnimation } from '@/modules/chat/context/MessageSendAnimationContext';
-
-import type { ChatMessage, LLMProvider,DiffLine,Project } from '@/shared/types';
-import { formatUsageLimitText, stripProposedPlanEnvelope } from '@/modules/chat/utils/chatFormatting';
-import { formatTaskDuration } from '@/modules/chat/utils/backgroundTasks';
-import { ToolRenderer, ToolErrorDisplay, SubagentPanel, WorkflowPanel, shouldHideToolResult } from '@/modules/chat/tools';
-import { AccountAvatar, useAppContextMenu } from '@/shared/ui';
+import { AsyncQuestions } from '@/modules/chat/transcript/AsyncQuestions';
+import { LazyHistoryToolGroup, LiveHistoryToolGroup } from '@/modules/chat/transcript/LazyHistoryToolGroup';
+import ToolGroupContainer from '@/modules/chat/transcript/ToolGroupContainer';
+import { groupConsecutiveTools, isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
+import { PROVIDER_LABELS } from '@/shared/constants';
+import { copyTextToClipboard, formatDateTime24 } from '@/shared/utils';
 import { useOptionalAuth } from '@/modules/auth';
-import { Reasoning, ReasoningContent, ReasoningTrigger } from '@/modules/chat/transcript/Reasoning';
-import ChatMessageImages from '@/modules/chat/transcript/ChatMessageImages';
+import { useMessageSendAnimation } from '@/modules/chat/context/MessageSendAnimationContext';
+import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
+import { SubagentPanel, ToolErrorDisplay, ToolRenderer, WorkflowPanel, shouldHideToolResult } from '@/modules/chat/tools';
 import ChatMessageFiles from '@/modules/chat/transcript/ChatMessageFiles';
+import ChatMessageImages from '@/modules/chat/transcript/ChatMessageImages';
+import { LongUserMessage } from '@/modules/chat/transcript/LongUserMessage';
 import { Markdown } from '@/modules/chat/transcript/Markdown';
-import StreamingMarkdown from '@/modules/chat/transcript/StreamingMarkdown';
+import { MemoryCitations } from '@/modules/chat/transcript/MemoryCitations';
 import MessageCopyControl from '@/modules/chat/transcript/MessageCopyControl';
 import MessageModelLabel from '@/modules/chat/transcript/MessageModelLabel';
 import MessageSpeakControl from '@/modules/chat/transcript/MessageSpeakControl';
-import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
-import { MemoryCitations } from '@/modules/chat/transcript/MemoryCitations';
-import { LongUserMessage } from '@/modules/chat/transcript/LongUserMessage';
+import { Reasoning, ReasoningContent, ReasoningTrigger } from '@/modules/chat/transcript/Reasoning';
+import StreamingMarkdown from '@/modules/chat/transcript/StreamingMarkdown';
+import { formatTaskDuration } from '@/modules/chat/utils/backgroundTasks';
+import { formatUsageLimitText, stripProposedPlanEnvelope } from '@/modules/chat/utils/chatFormatting';
+import type { ChatMessage, DiffLine, LLMProvider, Project } from '@/shared/types';
+import { AccountAvatar, useAppContextMenu } from '@/shared/ui';
 
 type MessageComponentProps = {
   expandToolDetails?: boolean;
@@ -63,7 +64,9 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
   const openContextMenu = useAppContextMenu();
   const { t } = useTranslation('chat');
   const account = useOptionalAuth()?.user;
-  const accountName = account?.username || t('message.you', 'You');
+  const senderName = message.sender?.username?.trim() || null;
+  const senderAvatar = message.sender && message.sender.userId === String(account?.id) ? account?.avatar : undefined;
+  const providerName = PROVIDER_LABELS[provider as LLMProvider] ?? t('message.assistantSender', 'Assistant');
   const isGrouped = prevMessage && prevMessage.type === message.type &&
     ((prevMessage.type === 'assistant') ||
       (prevMessage.type === 'user') ||
@@ -92,8 +95,11 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
   // provider for.
   const isExporting = useIsExportingTranscript();
   const sendAnimationRef = useMessageSendAnimation(userCopyContent, message.type === 'user' && !isExporting, message.timestamp);
-  // Keep completed Codex work mounted so its full height can animate in both directions.
+  // Once opened, retain completed work so both collapse directions can animate.
   const [isCodexWorkExpanded, setIsCodexWorkExpanded] = useState(false);
+  // Closed historical updates need no initial Markdown DOM; retain it once
+  // opened so collapse animations and nested tool expansion state survive.
+  const [hasMountedCodexWork,setHasMountedCodexWork]=useState(false);
   const codexWorkId = useId();
   const showCodexWork = isExporting || isCodexWorkExpanded;
   const shouldShowUserCopyControl = !isExporting && message.type === 'user' && userCopyContent.trim().length > 0;
@@ -106,6 +112,13 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
 
   const formattedTime = useMemo(() => formatDateTime24(new Date(message.timestamp), { hour: '2-digit', minute: '2-digit', second: '2-digit' }), [message.timestamp]);
   const shouldHideThinkingMessage = Boolean(message.isThinking && !showThinking);
+
+  if(message.historyToolDetail){
+    return <LiveHistoryToolGroup messages={[message]} createDiff={createDiff} onFileOpen={onFileOpen} showRawParameters={showRawParameters} showThinking={showThinking} selectedProject={selectedProject} provider={provider} />;
+  }
+  if (message.historyToolGroup) {
+    return <LazyHistoryToolGroup group={message.historyToolGroup} createDiff={createDiff} onFileOpen={onFileOpen} showRawParameters={showRawParameters} showThinking={showThinking} selectedProject={selectedProject} provider={provider} />;
+  }
 
   if (shouldHideThinkingMessage) {
     return null;
@@ -129,7 +142,7 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
             type="button"
             aria-expanded={showCodexWork}
             aria-controls={codexWorkId}
-            onClick={() => setIsCodexWorkExpanded((expanded) => !expanded)}
+            onClick={() => {setHasMountedCodexWork(true);setIsCodexWorkExpanded((expanded) => !expanded);}}
             className="flex w-full cursor-pointer items-center gap-2 border-b border-border/70 pb-2 text-left text-muted-foreground hover:text-foreground"
           >
             <span>{t('codex.workedFor', {
@@ -146,7 +159,7 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
           >
             <div className="min-h-0 overflow-hidden">
               <div className="space-y-4 py-4">
-                {groupConsecutiveTools(message.codexUpdates, Boolean(showThinking)).map((update, index) => isToolGroupItem(update) ? (
+                {(isExporting||hasMountedCodexWork) && groupConsecutiveTools(message.codexUpdates, Boolean(showThinking)).map((update, index) => isToolGroupItem(update) ? (
                   <ToolGroupContainer key={`group-${index}`} group={update} prevMessage={null} createDiff={createDiff}
                     getMessageKey={getUpdateToolKey} onFileOpen={onFileOpen} showRawParameters={showRawParameters}
                     showThinking={showThinking} selectedProject={selectedProject} provider={provider} />
@@ -215,10 +228,10 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
               </div>
             )}
           </div>
-          <div data-message-send-identity className="flex max-w-20 shrink-0 flex-col items-center gap-1 pt-0.5">
-            <AccountAvatar username={accountName} avatar={account?.avatar} className="h-8 w-8 text-sm" />
-            <span className="max-w-20 truncate text-center text-[11px] text-muted-foreground" title={accountName}>{accountName}</span>
-          </div>
+          {senderName && <div data-message-send-identity className="flex max-w-20 shrink-0 flex-col items-center gap-1 pt-0.5">
+            <AccountAvatar username={senderName} avatar={senderAvatar} className="h-8 w-8 text-sm" />
+            <span className="max-w-20 truncate text-center text-[11px] text-muted-foreground" title={senderName}>{senderName}</span>
+          </div>}
         </div>
       ) : message.compact ? (
         /* A compaction: one row, its numbers, and its summary folded into it */
@@ -449,7 +462,7 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
               <MemoryCitations citations={message.memoryCitations} />
             )}
 
-            {(shouldShowAssistantCopyControl || !isGrouped) && (
+            {(shouldShowAssistantCopyControl || !isGrouped || message.type === 'assistant') && (
               <div className="mt-1 flex w-full items-center gap-2 text-[11px] text-gray-400 dark:text-gray-500">
                 {shouldShowAssistantCopyControl && (
                   <MessageCopyControl content={assistantCopyContent} messageType="assistant" />
@@ -473,6 +486,7 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
                     copy and speak it is not gated on the copy control, and an
                     exported transcript keeps it wherever the footer renders. */}
                 <MessageModelLabel model={message.model} />
+                {message.type === 'assistant' && <span>{providerName}</span>}
                 {!isGrouped && <span>{formattedTime}</span>}
               </div>
             )}

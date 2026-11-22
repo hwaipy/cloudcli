@@ -1,14 +1,14 @@
-import React, { useCallback, useEffect, type Dispatch, type SetStateAction, useState } from 'react';
+import React, { useCallback, useEffect, type Dispatch, type SetStateAction, useRef, useState } from 'react';
 
 import { ChatInterface, useSessionStore } from '@/modules/chat';
 import { FileTree } from '@/modules/file-tree';
 import { GitPanel } from '@/modules/git-panel';
 import { PluginTabContent } from '@/modules/plugins';
-import { BrowserUsePanel, useBrowserUseEnabled } from '@/modules/browser-use';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import { TaskMasterPanel, useTaskMasterProjectSync, useTasksSettings } from '@/modules/task-master';
 import type { AppTab, DirectoryRevealRequest, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab } from '@/shared/types';
 import { useUiPreferences } from '@/shared/context/UiPreferencesContext';
+import { useChatEdgeSwipeGuard } from '@/modules/project-workspace/hooks/useChatEdgeSwipeGuard';
 import { useFileOpenResolver } from '@/modules/project-workspace/hooks/useFileOpenResolver';
 import { EditorSidebar, useEditorSidebar } from '@/modules/code-editor';
 import WorkspaceHeader from '@/modules/project-workspace/WorkspaceHeader';
@@ -65,7 +65,6 @@ function WorkspaceMain({
   const { showRawParameters, showThinking, sendByCtrlEnter, codexEnterQueues } = preferences;
 
   const { tasksEnabled, isTaskMasterInstalled } = useTasksSettings();
-  const browserUseEnabled = useBrowserUseEnabled();
 
   useTaskMasterProjectSync(selectedProject);
   // The folder an in-chat `path/` reference asked to reveal. Held as an object
@@ -73,7 +72,7 @@ function WorkspaceMain({
   const [revealDirectory, setRevealDirectory] = useState<DirectoryRevealRequest | null>(null);
 
   const shouldShowTasksTab = Boolean(tasksEnabled && isTaskMasterInstalled && !selectedProject?.strictFileIsolation);
-  const shouldShowBrowserTab = browserUseEnabled && !selectedProject?.strictFileIsolation;
+  const shouldShowBrowserTab = false;
 
   const {
     editingFile,
@@ -96,7 +95,7 @@ function WorkspaceMain({
   const resolvedFileOpen = useFileOpenResolver(selectedProject, handleFileOpen);
 
   useEffect(() => {
-    if (selectedProject?.strictFileIsolation && !['chat', 'files'].includes(activeTab)) setActiveTab('chat');
+    if (selectedProject?.strictFileIsolation && !['chat', 'files', 'git'].includes(activeTab)) setActiveTab('chat');
   }, [activeTab, selectedProject?.strictFileIsolation, setActiveTab]);
 
   useEffect(() => {
@@ -139,6 +138,10 @@ function WorkspaceMain({
   // rewriting the whole palette registry on every render.
   usePaletteOpsRegister({ openFile, openFileInEditor, openDirectory });
 
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const guardChatEdges = isMobile && activeTab === 'chat' && Boolean(selectedProject) && !isLoading && !editorExpanded;
+  useChatEdgeSwipeGuard(workspaceRef, guardChatEdges);
+
   if (isLoading) {
     return <WorkspaceStateView mode="loading" isMobile={isMobile} onMenuClick={onMenuClick} />;
   }
@@ -148,7 +151,7 @@ function WorkspaceMain({
   }
 
   return (
-    <div className="flex h-full flex-col">
+    <div ref={workspaceRef} data-chat-edge-guard={guardChatEdges ? 'true' : undefined} className="flex h-full flex-col">
       <WorkspaceHeader
         activeTab={activeTab}
         setActiveTab={setActiveTab}
@@ -166,7 +169,6 @@ function WorkspaceMain({
           <div className={`h-full ${activeTab === 'chat' ? 'block' : 'hidden'}`}>
             <WorkspaceErrorBoundary showDetails>
               <ChatInterface
-                key={`${selectedProject.projectId}:new-${newSessionTrigger}`}
                 historyStore={historyStore}
                 historyRevision={historyStore.getRevision()}
                 isActive={activeTab === 'chat'}
@@ -199,7 +201,7 @@ function WorkspaceMain({
             </div>
           )}
 
-          {activeTab === 'git' && !selectedProject.strictFileIsolation && (
+          {activeTab === 'git' && (
             <div className="h-full overflow-hidden">
               <GitPanel
                 selectedProject={selectedProject}
@@ -213,11 +215,7 @@ function WorkspaceMain({
 
           {shouldShowTasksTab && <TaskMasterPanel isVisible={activeTab === 'tasks'} />}
 
-          {shouldShowBrowserTab && activeTab === 'browser' && (
-            <div className="h-full overflow-hidden">
-              <BrowserUsePanel isVisible={activeTab === 'browser'} onShowSettings={onShowSettings} />
-            </div>
-          )}
+
 
           {activeTab.startsWith('plugin:') && !selectedProject.strictFileIsolation && (
             <div className="h-full overflow-hidden">

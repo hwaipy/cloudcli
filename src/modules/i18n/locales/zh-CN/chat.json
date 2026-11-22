@@ -21,10 +21,22 @@
     "opencode": "OpenCode"
   },
   "codex": {
-    "updates": "更新内容",
-    "update": "更新",
-    "finalAnswer": "最终回答",
-    "workedFor": "工作了 {{duration}}"
+    "permissionMode": "权限模式",
+    "modes": {
+      "default": "默认模式",
+      "auto": "自动模式",
+      "acceptEdits": "编辑模式",
+      "bypassPermissions": "无限制模式",
+      "plan": "计划模式"
+    },
+    "descriptions": {
+      "default": "只有受信任的命令（ls、cat、grep、git status 等）自动运行。其他命令将被跳过。可以写入工作区。",
+      "auto": "由模型分类器针对每次工具调用决定批准或拒绝。无需手动操作，但比无限制模式更安全——仍可能被拒绝。",
+      "acceptEdits": "工作区内的所有命令自动运行。完全自动模式，具有沙盒执行功能。",
+      "bypassPermissions": "完全的系统访问，无限制。所有命令自动运行，具有完整的磁盘和网络访问权限。请谨慎使用。",
+      "plan": "计划模式 - 不执行任何命令"
+    },
+    "technicalDetails": "技术细节"
   },
   "tools": {
     "settings": "工具设置",
@@ -99,24 +111,6 @@
   },
   "usageLimit": {
     "resetAt": "Claude 使用限制已达到。您的限制将在 **{{time}} {{timezone}}** - {{date}} 重置"
-  },
-  "codex": {
-    "permissionMode": "权限模式",
-    "modes": {
-      "default": "默认模式",
-      "auto": "自动模式",
-      "acceptEdits": "编辑模式",
-      "bypassPermissions": "无限制模式",
-      "plan": "计划模式"
-    },
-    "descriptions": {
-      "default": "只有受信任的命令（ls、cat、grep、git status 等）自动运行。其他命令将被跳过。可以写入工作区。",
-      "auto": "由模型分类器针对每次工具调用决定批准或拒绝。无需手动操作，但比无限制模式更安全——仍可能被拒绝。",
-      "acceptEdits": "工作区内的所有命令自动运行。完全自动模式，具有沙盒执行功能。",
-      "bypassPermissions": "完全的系统访问，无限制。所有命令自动运行，具有完整的磁盘和网络访问权限。请谨慎使用。",
-      "plan": "计划模式 - 不执行任何命令"
-    },
-    "technicalDetails": "技术细节"
   },
   "voice": {
     "input": "语音输入",
@@ -269,6 +263,8 @@
     "nextTaskPrompt": "开始下一个任务"
   },
   "message": {
+    "unknownSender": "发送人未知",
+    "assistantSender": "助手",
     "expandCode": "展开代码",
     "collapseCode": "收起代码",
     "expandContent": "展开内容",
@@ -351,5 +347,36 @@
     "customModelsOnlyHint": "在所有模型选择器中隐藏 {{provider}} 的内置模型，并将您的第一个模型设为默认模型。在您添加模型之前，内置模型仍会显示。",
     "builtInModelsHidden": "开启“仅使用我的模型”时，这些模型不会出现在模型选择器中。",
     "customModelsOnlyFailed": "无法更改此设置。"
+  },
+  "historyTools": {
+    "loading": "正在加载…",
+    "retry": "重试",
+    "failed": "加载失败",
+    "earlier": "加载较早工具",
+    "more": "加载更多工具",
+    "error": "错误",
+    "separator": "，",
+    "summaryItem": "{{name}} {{count}} 次",
+    "categories": {
+      "file_edit": "修改文件",
+      "file_read": "读取文件",
+      "script": "运行脚本",
+      "file_search": "搜索文件",
+      "web": "访问网络",
+      "other": "其他工具调用"
+    }
+  },
+  "historyLoad": {
+    "reading": "正在读取会话历史…",
+    "indexing": "正在整理工具索引…",
+    "downloading": "正在下载会话内容…",
+    "rendering": "正在准备显示…",
+    "ready": "加载完成"
+  },
+  "turnNavigation": {
+    "label": "快速翻阅会话轮次",
+    "attachment": "附件消息",
+    "preview": "第 {{index}} / {{total}} 轮：{{summary}}",
+    "position": "第 {{index}} / {{total}} 轮"
   }
 }

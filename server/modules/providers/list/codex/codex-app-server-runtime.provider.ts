@@ -2,7 +2,6 @@ import { resolve as resolvePath } from 'node:path';
 
 import { isolatedCodexLaunch, resolveIsolatedProject, stageIsolationAttachments } from '@/modules/project-isolation/index.js';
 import type { CodexProcessLaunch, NormalizedMessage } from '@/shared/types.js';
-
 import {
   appendFilesInputTag,
   createCompleteMessage,

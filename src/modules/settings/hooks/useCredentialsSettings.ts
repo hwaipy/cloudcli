@@ -228,6 +228,7 @@ export function useCredentialsSettings({
   }, []);
 
   useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- Hydrate account-scoped credentials metadata from the authenticated backend.
     void fetchData();
   }, [fetchData]);
 
