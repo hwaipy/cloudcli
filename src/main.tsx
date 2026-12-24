@@ -2,6 +2,8 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { scan } from 'react-scan'
 
+import { startPerformanceDiagnostics } from '@/shared/performanceDiagnostics'
+import { registerApplicationResources } from '@/modules/app-updates'
 import App from '@/App'
 import '@/index.css'
 import 'katex/dist/katex.min.css'
@@ -16,13 +18,13 @@ import '@/modules/i18n'
 // `localStorage.setItem('react-scan', 'on')` and reload.
 scan({ enabled: import.meta.env.DEV && localStorage.getItem('react-scan') === 'on' })
 
-// Register service worker for PWA + Web Push support
-if ('serviceWorker' in navigator && !(window as Window & { cloudcliDesktopUpdates?: unknown }).cloudcliDesktopUpdates) {
-  const basePath = (window as Window & { __ROUTER_BASENAME__?: string }).__ROUTER_BASENAME__ ?? ''
-  navigator.serviceWorker.register(`${basePath}/sw.js`).catch(err => {
-    console.warn('Service worker registration failed:', err);
-  });
-}
+// Bounded, local-only diagnostics; inspect with window.cloudcliPerformance.snapshot().
+const diagnostics = startPerformanceDiagnostics();
+Object.assign(window, { cloudcliPerformance: diagnostics });
+if (import.meta.hot) import.meta.hot.dispose(() => diagnostics.stop());
+
+// Public resource caching is separate from account-scoped conversation storage.
+registerApplicationResources();
 
 const rootElement = document.getElementById('root')
 if (!rootElement) {

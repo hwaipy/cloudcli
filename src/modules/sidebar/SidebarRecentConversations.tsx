@@ -1,12 +1,12 @@
-import { Loader2, MessageSquare } from 'lucide-react';
+import { ExternalLink, Pencil, Copy, GitBranch, Trash2, MessageSquare } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { TFunction } from 'i18next';
 
+import { SessionActivitySpinner } from '@/modules/sidebar/SessionActivitySpinner';
 import { Button, Tooltip, useAppContextMenu } from '@/shared/ui';
-import { cn, copyTextToClipboard, getSessionPageUrl } from '@/shared/utils';
+import { cn, copyTextToClipboard, formatCompactAge, getSessionPageUrl } from '@/shared/utils';
 import type { ProjectSession, RecentConversationListItem, SessionRowActions } from '@/shared/types';
 import { useSessionForkingProviders } from '@/shared/hooks/useProviderCapabilities';
-import { formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import SessionOptions from '@/modules/sidebar/SessionOptions';
 
 type SidebarRecentConversationsProps = {
@@ -133,12 +133,12 @@ export default function SidebarRecentConversations({
 
           return (
             <div key={conversation.sessionId} className="group relative" onContextMenu={(event) => openContextMenu(event, [
-              { key: 'open', label: '打开会话', onSelect: () => onConversationSelect(conversation.projectId, conversation.sessionId, conversation.provider) },
-              ...(conversation.projectId ? [{ key: 'rename', label: '重命名会话', onSelect: () => sessionActions.onStartEditingSession(conversation.projectId!, conversation.sessionId, conversation.sessionTitle) }] : []),
-              { key: 'copy-title', label: '复制会话名称', onSelect: async () => { if (!await copyTextToClipboard(conversation.sessionTitle)) throw new Error('复制失败'); } },
-              { key: 'copy-link', label: '复制会话链接', onSelect: async () => { if (!await copyTextToClipboard(getSessionPageUrl(conversation.sessionId))) throw new Error('复制失败'); } },
-              ...(sessionActions.onForkSession && forkableProviders.has(conversation.provider) ? [{ key: 'fork', label: '分叉会话', disabled: isProcessing, onSelect: () => sessionActions.onForkSession?.({ id: conversation.sessionId, __provider: conversation.provider, projectId: conversation.projectId ?? undefined }) }] : []),
-              { key: 'delete', label: '归档或删除会话…', disabled: isProcessing, isDanger: true, showDividerBefore: true, onSelect: () => sessionActions.onDeleteSession(conversation.sessionId, conversation.sessionTitle) },
+              { icon: ExternalLink, key: 'open', label: '打开会话', onSelect: () => onConversationSelect(conversation.projectId, conversation.sessionId, conversation.provider) },
+              ...(conversation.projectId ? [{ icon: Pencil, key: 'rename', label: '重命名会话', onSelect: () => sessionActions.onStartEditingSession(conversation.projectId!, conversation.sessionId, conversation.sessionTitle) }] : []),
+              { icon: Copy, key: 'copy-title', label: '复制会话名称', onSelect: async () => { if (!await copyTextToClipboard(conversation.sessionTitle)) throw new Error('复制失败'); } },
+              { icon: Copy, key: 'copy-link', label: '复制会话链接', onSelect: async () => { if (!await copyTextToClipboard(getSessionPageUrl(conversation.sessionId))) throw new Error('复制失败'); } },
+              ...(sessionActions.onForkSession && forkableProviders.has(conversation.provider) ? [{ icon: GitBranch, key: 'fork', label: '分叉会话', disabled: isProcessing, onSelect: () => sessionActions.onForkSession?.({ id: conversation.sessionId, __provider: conversation.provider, projectId: conversation.projectId ?? undefined }) }] : []),
+              { icon: Trash2, key: 'delete', label: '归档或删除会话…', disabled: isProcessing, isDanger: true, showDividerBefore: true, onSelect: () => sessionActions.onDeleteSession(conversation.sessionId, conversation.sessionTitle) },
             ])}>
               <a
                 href={getSessionPageUrl(conversation.sessionId)}
@@ -159,7 +159,7 @@ export default function SidebarRecentConversations({
                   <span className="flex shrink-0 items-center text-[10px] text-muted-foreground">
                     {isProcessing ? (
                         <Tooltip content={t('tooltips.processingSessionIndicator', 'Processing session')} position="top">
-                          <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
+                          <SessionActivitySpinner className="h-3 w-3 flex-shrink-0" />
                         </Tooltip>
                     ) : hasBackgroundWork ? (
                       // No spinner: nothing is responding. The purple of the

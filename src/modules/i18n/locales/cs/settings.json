@@ -113,7 +113,8 @@
     "browser": "Prohlížeč",
     "notifications": "Oznámení",
     "plugins": "Pluginy",
-    "about": "O aplikaci"
+    "about": "O aplikaci",
+    "performance": "Performance"
   },
   "notifications": {
     "title": "Oznámení",

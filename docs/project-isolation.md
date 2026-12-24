@@ -155,3 +155,51 @@ backend for disposable real-HTTP and container validation. It creates a separate
 SQLite database, project, fake authentication source, container, state volume and
 local bare remote, and cleans them afterward. It does not send model requests,
 push to public repositories or restart the production backend.
+
+## Operator-approved project data mounts
+
+A backend owner may create `<isolation-state>/<project-id>/mount-grants.json`
+with mode `0600`, owned by the backend user. It is outside both the workspace
+mount and the private Codex volume, so a container cannot edit its own grants.
+The default remains no extra mounts. Example:
+
+```json
+{"version":1,"mounts":[{"source":"/srv/paper-data","destination":"/data/papers","readOnly":false}]}
+```
+
+Sources undergo the same canonical path, hard-link, special-file and nested-mount
+checks as workspace roots. Destinations must be dedicated `/data/` paths; grants
+cannot overlap each other, the workspace or private state. Runtime inspection
+requires exactly the approved mounts and access modes. The ordinary network,
+capability, resource and Rootless restrictions remain in force.
+
+Docker cannot add a bind mount to an existing container. Before changing grants,
+stop only the target idle project container, commit its writable layer, retain a
+stopped rollback container, and reuse its existing Codex state volume. An
+operator-owned `preservedImage` object can pin `imageId` and `baseImageId` in the
+same grant file. The base must match the approved runtime image; upgrades require
+explicit reapproval. Never delete state volumes or silently discard installed
+software to reconcile a mount mismatch. Backend deployment does not authorize a
+backend restart.
+
+## Codex CLI upgrades independent of project environments
+
+The approved base image is an environment/policy revision. Its historical
+`v2-ssh1-0.166.0` tag does not select the active Codex version. Keep that base
+stable for CLI-only upgrades; OS or policy changes require a separate migration.
+
+Project preparation publishes the backend-bundled Linux CLI and native package
+under `.egress/codex-runtime/versions/<version>`, validates its executable, and
+atomically switches `current`. Each container launcher points to this shared
+runtime through the existing read-only `/run/cloudcli-egress` mount. No mount,
+container identity, grant or writable project environment is replaced. Existing
+processes retain their executable; new processes use the selected runtime.
+
+Install matching pinned CLI/SDK dependencies and deploy the modules, then
+explicitly authorize a backend restart so the preparation logic and dependency
+version agree. Containers are linked in place; no deletion is needed. Retained
+runtime versions permit operator rollback, with matching backend pins.
+
+Before first-time migration, back up container filesystems, host metadata and
+chat volumes. Live chat archives are rolling snapshots, not a transactionally
+quiesced database/JSONL snapshot.

@@ -123,7 +123,7 @@ describe('a workflow card', () => {
     expect(screen.queryByText('running')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { expanded: false }));
-    expect(screen.getByText('12 tool uses · 1m 5s')).toBeTruthy();
+    expect(screen.getByText('12 tool uses · 1min 05s')).toBeTruthy();
   });
 
   it('shows a call the tool refused as failed, with the refusal', () => {
@@ -253,7 +253,7 @@ describe('the agents of a workflow card', () => {
     ]);
     expect(screen.getByText('1 of 3 agents finished')).toBeTruthy();
     // Where the run is, not "· audit:sidebar" as if it were a tool name.
-    expect(screen.getByText('32 tool uses · 3m 30s · current: audit:sidebar')).toBeTruthy();
+    expect(screen.getByText('32 tool uses · 3min 30s · current: audit:sidebar')).toBeTruthy();
     expect(document.querySelectorAll('.animate-pulse')).toHaveLength(2);
   });
 
@@ -288,7 +288,7 @@ describe('the agents of a workflow card', () => {
     ]);
     expect(rows[1]?.querySelector('.text-red-600')?.textContent).toBe('audit:sidebar');
     expect(screen.getByText('2 of 3 agents finished · 1 failed')).toBeTruthy();
-    expect(screen.getByText('40 tool uses · 5m 0s')).toBeTruthy();
+    expect(screen.getByText('40 tool uses · 5min 00s')).toBeTruthy();
   });
 
   it('lets a live completion settle an agent the stale journal still has running', () => {
@@ -358,7 +358,7 @@ describe('the agents of a workflow card', () => {
     });
     openCard();
 
-    expect(screen.getByText('20 tool uses · 1m 0s')).toBeTruthy();
+    expect(screen.getByText('20 tool uses · 1min 00s')).toBeTruthy();
     expect(screen.queryByText(/current:/)).toBeNull();
   });
 

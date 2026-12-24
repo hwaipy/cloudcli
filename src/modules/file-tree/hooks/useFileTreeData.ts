@@ -7,7 +7,7 @@ type UseFileTreeDataResult = {
   files: FileTreeNode[];
   loading: boolean;
   error: string | null;
-  refreshFiles: () => void;
+  refreshFiles: () => Promise<void>;
 };
 
 const DEFAULT_LOAD_ERROR = 'Unable to load the file tree for this project.';
@@ -33,10 +33,14 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const loadedProjectRef = useRef<string | null>(null);
 
-  const refreshFiles = useCallback(() => {
-    setRefreshKey((prev) => prev + 1);
-  }, []);
+  // Resolve refresh callers only after the authoritative tree commits, preserving pending projections in the meantime.
+  const refreshWaiters = useRef<Array<() => void>>([]);
+  const refreshFiles = useCallback(() => new Promise<void>(resolve => {
+    refreshWaiters.current.push(resolve);
+    setRefreshKey(prev => prev + 1);
+  }), []);
 
   useEffect(() => {
     // File-tree requests use the DB projectId; the backend resolves it to the
@@ -48,6 +52,7 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
       setFiles([]);
       setLoading(false);
       setError(null);
+      refreshWaiters.current.splice(0).forEach(resolve => resolve());
       return;
     }
 
@@ -62,7 +67,7 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
 
     const fetchFiles = async () => {
       if (isActive) {
-        setLoading(true);
+        setLoading(loadedProjectRef.current !== projectId);
         setError(null);
       }
       try {
@@ -80,6 +85,7 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
 
         const data = (await response.json()) as FileTreeNode[];
         if (isActive) {
+          loadedProjectRef.current = projectId;
           setFiles(data);
         }
       } catch (error) {
@@ -95,6 +101,7 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
       } finally {
         if (isActive) {
           setLoading(false);
+          refreshWaiters.current.splice(0).forEach(resolve => resolve());
         }
       }
     };
@@ -106,6 +113,8 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
       abortControllerRef.current?.abort();
     };
   }, [selectedProject?.projectId, refreshKey]);
+
+  useEffect(() => () => { refreshWaiters.current.splice(0).forEach(resolve => resolve()); }, []);
 
   return {
     files,

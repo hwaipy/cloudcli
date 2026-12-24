@@ -6,7 +6,7 @@ import { useAuth } from '@/modules/auth';
 import { receiveSessionInputEvent,scopeSessionInputStatus } from '@/shared/context/SessionInputStatus';
 import { WebSocketContext } from "@/shared/context/WebSocketContext";
 import type { ServerEvent } from '@/shared/types';
-import { IS_PLATFORM,getHubBackendId,getHubRequestBackend,isHubRuntime,registerHubResourceBackend,withHubBackendUrl } from '@/shared/utils';
+import { recordWebSocketTraffic,IS_PLATFORM,getHubBackendId,getHubRequestBackend,isHubRuntime,registerHubResourceBackend,withHubBackendUrl } from '@/shared/utils';
 
 
 const buildWebSocketUrl = (token: string | null) => {
@@ -26,6 +26,8 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   // Context consumers render the committed socket; the ref remains for imperative sends.
   const [socket, setSocket] = useState<WebSocket | null>(null);
   const backendSocketsRef = useRef(new Map<string, WebSocket>());
+  // Rolling deployment: older backends must not receive unsupported unsubscribe frames.
+  const unsubscribeSupported = useRef(new WeakSet<WebSocket>());
   const defaultBackendRef = useRef<string | null>(getHubBackendId());
   const unmountedRef = useRef(false); // Track if component is unmounted
   const hasConnectedRef = useRef(false); // Track if we've ever connected (to detect reconnects)
@@ -106,8 +108,10 @@ const useWebSocketProviderState = (): WebSocketContextType => {
         dispatch({ kind: 'websocket_reconnected', timestamp: Date.now() });
       };
       socket.onmessage = (frame) => {
+        if (typeof frame.data === 'string') recordWebSocketTraffic('down', frame.data,Boolean(socket.extensions));
         try {
           const event = JSON.parse(frame.data) as ServerEvent;
+          if (event.kind === 'chat_subscribed' && event.supportsUnsubscribe === true) unsubscribeSupported.current.add(socket);
           if (typeof event.sessionId === 'string') registerHubResourceBackend('session', event.sessionId, backendId);
           dispatch({ ...event, __hubBackendId: backendId } as ServerEvent);
         } catch (error) { console.error('Backend WebSocket event failed:', error); }
@@ -181,8 +185,10 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       };
 
       websocket.onmessage = (event) => {
+        if (typeof event.data === 'string') recordWebSocketTraffic('down', event.data,Boolean(websocket.extensions));
         try {
           const data = JSON.parse(event.data) as ServerEvent;
+          if (data.kind === 'chat_subscribed' && data.supportsUnsubscribe === true) unsubscribeSupported.current.add(websocket);
           dispatch({ ...data, __hubBackendId: defaultBackendRef.current ?? undefined } as ServerEvent);
         } catch (error) {
           console.error('Error parsing WebSocket message:', error);
@@ -257,7 +263,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
 
   const sendMessage = useCallback((message: unknown) => {
     const frame = message as { type?: string; sessions?: Array<{ sessionId?: string }> };
-    if (isHubRuntime() && frame.type === 'chat.subscribe' && Array.isArray(frame.sessions)) {
+    if (isHubRuntime() && (frame.type === 'chat.subscribe' || frame.type === 'chat.unsubscribe') && Array.isArray(frame.sessions)) {
       const groups = new Map<string, Array<{ sessionId?: string }>>();
       for (const session of frame.sessions) {
         const owner = getHubRequestBackend('/ws', JSON.stringify({ sessionId: session.sessionId }));
@@ -268,7 +274,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
         if (backendSocketsRef.current.get(owner)?.readyState !== WebSocket.OPEN) return false;
       }
       try {
-        for (const [owner, sessions] of groups) backendSocketsRef.current.get(owner)!.send(JSON.stringify({ ...frame, sessions }));
+        for (const [owner, sessions] of groups) { if (frame.type === 'chat.unsubscribe' && !unsubscribeSupported.current.has(backendSocketsRef.current.get(owner)!)) continue; const payload = JSON.stringify({ ...frame, sessions }); backendSocketsRef.current.get(owner)!.send(payload); recordWebSocketTraffic('up', payload,Boolean(backendSocketsRef.current.get(owner)?.extensions)); }
         return groups.size > 0;
       } catch { return false; }
     }
@@ -278,8 +284,11 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       ? (backendId ? backendSocketsRef.current.get(backendId) : undefined)
       : wsRef.current;
     if (socket && socket.readyState === WebSocket.OPEN) {
+      if (frame.type === 'chat.unsubscribe' && !unsubscribeSupported.current.has(socket)) return true;
       try {
-        socket.send(JSON.stringify(message));
+        const payload = JSON.stringify(message);
+        socket.send(payload);
+        recordWebSocketTraffic('up', payload,Boolean(socket.extensions));
         return true;
       } catch (error) {
         console.error('WebSocket send failed:', error);

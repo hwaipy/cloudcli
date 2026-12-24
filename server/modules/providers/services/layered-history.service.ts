@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { createGzip, gzipSync, gunzipSync } from 'node:zlib';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import { createCodexRolloutReadStream } from '@/shared/index.js';
@@ -39,7 +42,7 @@ type Manifest = {
 };
 type SourceCatalog = Map<string, Map<string, string[]>>;
 type LoadHistory = (sessionId: string) => Promise<FetchHistoryResult>;
-const VERSION = 3;
+const VERSION = 4;
 const INTERACTIVE = new Set(['AskUserQuestion', 'request_user_input', 'ExitPlanMode', 'TodoWrite', 'TodoRead', 'Workflow']);
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const category = (name: string) => ['Edit', 'Write', 'ApplyPatch', 'apply_patch'].includes(name) ? 'file_edit'
@@ -75,18 +78,8 @@ async function resolveSource(current: string, id: string, catalog: SourceCatalog
     while (path.dirname(nativeRoot) !== nativeRoot && !['sessions', 'archived_sessions'].includes(path.basename(nativeRoot)))
         nativeRoot = path.dirname(nativeRoot);
     const nativeHome = path.dirname(nativeRoot) !== nativeRoot ? path.dirname(nativeRoot) : null;
-    const indexed = sessionsDb.getSessionByProviderSessionId(id)?.jsonl_path;
-    for (const candidate of indexed ? [indexed, indexed.endsWith('.zst') ? indexed.slice(0, -4) : indexed + '.zst'] : []) {
-        try {
-            if ((!nativeHome || candidate.startsWith(nativeHome + path.sep)) && (await fs.stat(candidate)).isFile() && candidate !== current)
-                return candidate;
-        }
-        catch { /* relocated native history */ }
-    }
-    if (!nativeHome)
-        return;
-    let files = catalog.get(nativeHome);
-    if (!files) {
+    let files = nativeHome ? catalog.get(nativeHome) : new Map<string, string[]>();
+    if (!files && nativeHome) {
         files = new Map();
         catalog.set(nativeHome, files);
         async function scan(directory: string, depth: number): Promise<void> {
@@ -98,7 +91,7 @@ async function resolveSource(current: string, id: string, catalog: SourceCatalog
                     await scan(file, depth + 1);
                     continue;
                 }
-                const match = /-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl(?:\.zst)?$/.exec(entry.name);
+                const match = /[-_]([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl(?:\.zst)?$/.exec(entry.name);
                 if (entry.isFile() && match) {
                     const candidates = files!.get(match[1]) ?? [];
                     candidates.push(file);
@@ -114,7 +107,18 @@ async function resolveSource(current: string, id: string, catalog: SourceCatalog
                 return cost(a) - cost(b);
             });
     }
-    return files.get(id)?.find(file => file !== current);
+    // Frozen segment identity takes precedence over the mutable thread index.
+    const frozen = files?.get(id)?.find(file => file !== current);
+    if (frozen) return frozen;
+    const indexed = sessionsDb.getSessionByProviderSessionId(id)?.jsonl_path;
+    for (const candidate of indexed ? [indexed, indexed.endsWith('.zst') ? indexed.slice(0, -4) : indexed + '.zst'] : []) {
+        try {
+            if ((!nativeHome || candidate.startsWith(nativeHome + path.sep)) && (await fs.stat(candidate)).isFile() && candidate !== current)
+                return candidate;
+        }
+        catch { /* relocated native history */ }
+    }
+    return;
 }
 async function sourceStamps(file: string, seen = new Set<string>(), catalog: SourceCatalog = new Map()): Promise<Stamp[]> {
     if (seen.has(file) || seen.size >= 128)
@@ -177,7 +181,7 @@ export function createLayeredHistoryService(loadHistory: LoadHistory, directory?
             for (const revision of await fs.readdir(dir, { withFileTypes: true })) {
                 if (!revision.isDirectory() || !/^[a-f0-9]{64}$/.test(revision.name))
                     continue;
-                for (const file of ['details.pack', 'index.gz', 'outline.gz'])
+                for (const file of ['details.pack', 'index.gz', 'outline.gz', 'full.gz'])
                     bytes += (await fs.stat(path.join(dir, revision.name, file)).catch(() => ({ size: 0 }))).size;
             }
             costs.push({ dir, bytes, time: (await fs.stat(dir)).mtimeMs });
@@ -305,6 +309,17 @@ export function createLayeredHistoryService(loadHistory: LoadHistory, directory?
                 messages.push(message);
             }
             await pack.close();
+            async function* fullRows() {
+                yield '{"messages":[';
+                for (let i=0;i<full.messages.length;i++) {
+                    yield (i?',':'')+JSON.stringify(full.messages[i]);
+                    if(i%50===0)await new Promise<void>(resolve=>setImmediate(resolve));
+                }
+                const {messages:_messages,...metadata}=full;
+                const suffix=JSON.stringify(metadata).slice(1);
+                yield ']'+(suffix==='}'?'':',')+suffix;
+            }
+            await pipeline(Readable.from(fullRows()),createGzip(),createWriteStream(path.join(temporary,'full.gz'),{mode:0o600}));
             await fs.writeFile(path.join(temporary, 'outline.gz'), gzipSync(Buffer.from(JSON.stringify({ ...full, messages, total: messages.length, offset: 0, limit: null, hasMore: false, historyRevision: revision }))), { mode: 0o600 });
             await fs.writeFile(path.join(temporary, 'index.gz'), gzipSync(Buffer.from(JSON.stringify(manifest))), { mode: 0o600 });
             await fs.rename(temporary, dir);
@@ -374,6 +389,16 @@ export function createLayeredHistoryService(loadHistory: LoadHistory, directory?
     }
     return {
         progress(sessionId: string) { return progress.get(sessionId) ?? {stage:'reading' as const}; },
+        // Conditional validation checks source stamps without decoding the outline.
+        // Message replication exports immutable files, including otherwise-hidden
+        // nested/tool-result rows. No provider work runs on the Hub.
+        async archive(sessionId: string) {
+            return (await snapshot(sessionId)).directory;
+        },
+        async matchesRevision(sessionId: string, revision: string): Promise<boolean> {
+            if (!/^[a-f0-9]{64}$/.test(revision)) return false;
+            return (await snapshot(sessionId)).manifest.revision === revision;
+        },
         async outline(sessionId: string): Promise<FetchHistoryResult> {
             let current = await snapshot(sessionId);
             try {

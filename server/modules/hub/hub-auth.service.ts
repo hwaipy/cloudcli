@@ -86,7 +86,6 @@ export function createHubAuthService(filePath: string) {
       username: user.username,
       isAdmin: user.isAdmin,
       iat: issuedAt,
-      exp: issuedAt + 7 * 24 * 60 * 60,
       iss: 'cloudcli-hub',
     })).toString('base64url');
     const unsigned = `${header}.${payload}`;
@@ -113,7 +112,7 @@ export function createHubAuthService(filePath: string) {
       const now = Math.floor(Date.now() / 1000);
       if (header.alg !== 'HS256' || header.typ !== 'JWT' || claims.iss !== 'cloudcli-hub'
         || typeof claims.hubUserId !== 'string' || !claims.hubUserId
-        || typeof claims.exp !== 'number' || !Number.isFinite(claims.exp) || claims.exp <= now
+        || (claims.exp !== undefined && (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp) || claims.exp <= now))
         || typeof claims.iat !== 'number' || !Number.isFinite(claims.iat) || claims.iat > now + 60) return null;
       return { hubUserId: claims.hubUserId };
     } catch { return null; }

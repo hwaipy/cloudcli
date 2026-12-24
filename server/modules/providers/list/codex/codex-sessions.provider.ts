@@ -4,6 +4,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { StringDecoder } from 'node:string_decoder';
 
+import { codexAppServerRuntime } from '@/modules/providers/list/codex/codex-app-server-runtime.provider.js';
 import { isolatedCodexHomes } from '@/modules/project-isolation/index.js';
 import { sessionsDb } from '@/modules/database/index.js';
 import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
@@ -164,6 +165,26 @@ async function readCodexLiveTurnIds(filePath: string): Promise<string[]> {
 /** Resolve reference-backed history without requiring the source to remain indexed. */
 async function findCodexHistorySource(filePath: string, threadId: string): Promise<string | null> {
   const isolatedHome = isolatedCodexHomes().find((home) => filePath.startsWith(home + path.sep));
+
+  let selfSource = false;
+  let directory = path.dirname(filePath);
+  while (path.dirname(directory) !== directory) {
+    if (path.basename(directory) === 'sessions' || path.basename(directory) === 'archived_sessions') {
+      const home = path.dirname(directory);
+      for (const storage of ['sessions', 'archived_sessions']) {
+        // Native Revert names frozen segments <thread>_<segment>.jsonl.
+        for (const suffix of [`-${threadId}.jsonl`, `-${threadId}.jsonl.zst`, `_${threadId}.jsonl`, `_${threadId}.jsonl.zst`]) {
+          const found = await findFileWithSuffix(path.join(home, storage), suffix, 3);
+          if (found) {
+            if ((await fsp.realpath(found)) !== filePath) return found;
+            selfSource = true;
+          }
+        }
+      }
+      break;
+    }
+    directory = path.dirname(directory);
+  }
   const indexed = sessionsDb.getSessionByProviderSessionId(threadId);
   if (indexed?.provider === PROVIDER && indexed.jsonl_path) {
     const indexedPath = indexed.jsonl_path;
@@ -184,21 +205,7 @@ async function findCodexHistorySource(filePath: string, threadId: string): Promi
     }
   }
 
-  let directory = path.dirname(filePath);
-  while (path.dirname(directory) !== directory) {
-    if (path.basename(directory) === 'sessions' || path.basename(directory) === 'archived_sessions') {
-      const home = path.dirname(directory);
-      for (const storage of ['sessions', 'archived_sessions']) {
-        for (const suffix of [`-${threadId}.jsonl`, `-${threadId}.jsonl.zst`]) {
-          const found = await findFileWithSuffix(path.join(home, storage), suffix, 3);
-          if (found) return found;
-        }
-      }
-      break;
-    }
-    directory = path.dirname(directory);
-  }
-  return null;
+  return selfSource ? filePath : null;
 }
 
 /**
@@ -2029,6 +2036,25 @@ async function attachCodexSubagentTranscripts(
 
 /** The provider registry uses this reader for session history and message edits. */
 export class CodexSessionsProvider implements IProviderSessions {
+  /** Native revert deletes later turns in place and deliberately leaves project files unchanged. */
+  async revertSession(sessionId: string, keepThroughId: string): Promise<void> {
+    const session = sessionsDb.getSessionById(sessionId);
+    if (!session?.provider_session_id || !session.jsonl_path) throw new AppError('会话历史尚未就绪。', { code: 'REVERT_SOURCE_NOT_READY', statusCode: 409 });
+    const turns = await readCodexLiveTurnIds(session.jsonl_path);
+    const index = turns.indexOf(keepThroughId);
+    if (index < 0 || !turns[index + 1]) throw new AppError('回退位置无效或已经是最后一轮，请刷新后重试。', { code: 'REVERT_ANCHOR_INVALID', statusCode: 409 });
+    const beforeTurnId = turns[index + 1];
+    try {
+      const live = await codexAppServerRuntime.revertHistory(sessionId, beforeTurnId);
+      const jsonlPath = live ? live.path : await codexAppServer.revertThread(session.provider_session_id, beforeTurnId, session.project_path ?? '');
+      // Native revert replaces the history with a new continuation path while retaining the thread ID.
+      if (jsonlPath) sessionsDb.repointSessionToProviderSession(sessionId, { providerSessionId: session.provider_session_id, jsonlPath });
+    } catch (error) {
+      if (/only supports paginated threads/i.test(String(error))) throw new AppError('此会话使用旧历史格式，Codex 原生 Revert 不支持。对话和文件均未回退。', { code: 'REVERT_LEGACY_HISTORY_UNSUPPORTED', statusCode: 409 });
+      throw error;
+    }
+  }
+
   /**
    * Resolves the last turn to keep when the turn `anchorId` names is replaced.
    *

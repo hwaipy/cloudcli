@@ -25,7 +25,7 @@ export const isValidRefreshedToken = (token: unknown): token is string =>
 
 type TokenClaims = {
   issuedAt: number;
-  expiresAt: number;
+  expiresAt: number | null;
   isHubSession: boolean;
 };
 
@@ -50,15 +50,14 @@ const readTokenClaims = (token: unknown): TokenClaims | null => {
     if (
       typeof payload.iat !== 'number' ||
       !Number.isFinite(payload.iat) ||
-      typeof payload.exp !== 'number' ||
-      !Number.isFinite(payload.exp)
+      (payload.exp !== undefined && (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)))
     ) {
       return null;
     }
 
     return {
       issuedAt: payload.iat * 1000,
-      expiresAt: payload.exp * 1000,
+      expiresAt: typeof payload.exp === 'number' ? payload.exp * 1000 : null,
       isHubSession: payload.iss === 'cloudcli-hub' && typeof payload.hubUserId === 'string' && Boolean(payload.hubUserId),
     };
   } catch {
@@ -74,12 +73,12 @@ export const TOKEN_EXPIRY_SKEW_MS = 60_000;
 
 export const isAuthTokenExpired = (token: unknown): boolean => {
   const claims = readTokenClaims(token);
-  return claims ? Date.now() >= claims.expiresAt + TOKEN_EXPIRY_SKEW_MS : false;
+  return claims?.expiresAt != null ? Date.now() >= claims.expiresAt + TOKEN_EXPIRY_SKEW_MS : false;
 };
 
 export const getAuthTokenRefreshDelay = (token: unknown): number | null => {
   const claims = readTokenClaims(token);
-  if (!claims) {
+  if (!claims || claims.expiresAt === null) {
     return null;
   }
 

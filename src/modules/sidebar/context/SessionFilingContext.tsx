@@ -1,3 +1,4 @@
+import { Archive, ArchiveRestore, Pause } from 'lucide-react';
 import { createContext, useContext } from 'react';
 
 import type { SessionListState } from '@/shared/types';
@@ -19,7 +20,8 @@ export function useSessionFilingMenu(sessionIds: string | string[], project?: {
     const ids = typeof sessionIds === 'string' ? [sessionIds] : sessionIds;
     const items = (['project', 'stashed', 'archived'] as const).filter(state => state !== filing.state).map(state => ({
         key: `file-${state}`,
-        label: state === 'project' ? '移至 Activate' : state === 'stashed' ? '移至 Stashed' : '移至 Archived',
+        label: `${state === 'project' ? '激活' : state === 'stashed' ? '挂起' : '归档'}${project ? '项目' : '会话'}`,
+        icon: state === 'project' ? ArchiveRestore : state === 'stashed' ? Pause : Archive,
         disabled: project ? !filing.moveProject : !ids.length,
         onSelect: () => project ? filing.moveProject?.(project.projectId, state) : filing.move(ids, state),
     }));

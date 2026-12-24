@@ -17,3 +17,8 @@ test('authenticated authors keep their own name and avatar slot', () => {
     const view = render(<UiPreferencesProvider><MessageComponent message={{ type: 'user', content: 'new input', timestamp: '2026-11-20T00:00:00Z', sender: { userId: 'me', username: 'Alice' } }} prevMessage={null} createDiff={() => []} provider="codex"/></UiPreferencesProvider>);
     expect(view.container.querySelector('[data-message-send-identity]')?.textContent).toContain('Alice');
 });
+test('native Goal start bubbles show the concise command rather than the generated preamble', () => {
+    render(<UiPreferencesProvider><MessageComponent message={{ type: 'user', content: '启动 Codex 原生 Goal：\n继续 直到达标', timestamp: '2026-11-20T00:00:00Z' }} prevMessage={null} createDiff={() => []} provider="codex"/></UiPreferencesProvider>);
+    expect(screen.getByText('/goal 继续 直到达标')).toBeTruthy();
+    expect(screen.queryByText(/启动 Codex 原生 Goal/)).toBeNull();
+});

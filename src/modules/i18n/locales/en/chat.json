@@ -183,8 +183,8 @@
     }
   },
   "providerSelection": {
-    "title": "Choose Your AI Assistant",
-    "description": "Select a provider to start a new conversation",
+    "title": "Start a new conversation",
+    "description": "Type a message below to start a conversation",
     "selectModel": "Select Model",
     "providerInfo": {
       "anthropic": "by Anthropic",

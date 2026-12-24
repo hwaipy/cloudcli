@@ -119,3 +119,26 @@ test('completed Codex updates group mixed calls and reveal only the selected cal
   assert.ok(screen.getByText('unique-command-output'));
   assert.equal(screen.queryByText('unique-file-content'), null);
 });
+
+test('Goal continuation reports fold into one work timeline while its final summary and next answer stay visible',()=>{
+ const messages=normalizedToChatMessages([
+ {...row('first report','final_answer'),runId:'goal-run'},
+ {...row('work','commentary'),runId:'goal-run'},
+ {...row('second report','final_answer'),runId:'goal-run'},
+ {...row('Goal completed','final_answer'),runId:'goal-run'},
+ {...row('followup',undefined),role:'user',runId:'next-run'},
+ {...row('followup answer','final_answer'),runId:'next-run'},
+ ]);
+ const folded=foldCodexUpdates(messages,'codex');
+ assert.deepEqual(folded.map(x=>x.content),['','Goal completed','followup','followup answer']);
+ assert.deepEqual(folded[0].codexUpdates?.map(x=>x.content),['first report','work','second report']);
+});
+test('independent runs and user inputs never fold their final answers together',()=>{
+ const messages=normalizedToChatMessages([
+ {...row('answer one','final_answer'),runId:'one'},
+ {...row('answer two','final_answer'),runId:'two'},
+ {...row('question',undefined),role:'user',runId:'two'},
+ {...row('answer three','final_answer'),runId:'two'},
+ ]);
+ assert.deepEqual(foldCodexUpdates(messages,'codex').map(x=>x.content),['answer one','answer two','question','answer three']);
+});

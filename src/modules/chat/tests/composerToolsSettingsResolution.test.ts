@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
+import { outgoingMessages } from '@/modules/chat/utils/outgoingMessages';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import type { LLMProvider, PermissionMode, Project, ProjectSession } from '@/shared/types';
 import { resetUserPreferences, writeUserPreference } from '@/shared/userSettings';
@@ -38,6 +39,7 @@ type SentMessage = {
 /** Sends one message through the real submit path and returns its `chat.send` options. */
 const submit = async (provider: LLMProvider) => {
   const sent: SentMessage[] = [];
+  const listeners = new Set<(event: never) => void>();
   const view = renderHook(() =>
     useChatComposerState({
       selectedProject: PROJECT,
@@ -53,7 +55,9 @@ const submit = async (provider: LLMProvider) => {
       tokenBudget: null,
       sendMessage: (message) => {
         sent.push(message as SentMessage);
+        queueMicrotask(() => listeners.forEach(listener => listener({ kind: 'chat_send_accepted', ...(message as object) } as never)));
       },
+      subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       scrollToBottom: () => undefined,
       addMessage: () => undefined,
       setIsUserScrolledUp: () => undefined,
@@ -93,10 +97,11 @@ const seedAllProviderSettings = () => {
 };
 
 beforeEach(() => {
+  outgoingMessages.dispose();
   // The composer's slash-command hook fetches commands and skills on mount.
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => new Response('[]', {
+    vi.fn(async (url: RequestInfo | URL) => new Response(String(url).endsWith('/api/providers/capabilities') ? JSON.stringify({data:{deliveryProtocolVersion:1}}) : '[]', {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     })),
@@ -108,6 +113,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  outgoingMessages.dispose();
   // Also drops the debounced save the seeding queued, so no preference write
   // outlives the stubbed fetch.
   resetUserPreferences();

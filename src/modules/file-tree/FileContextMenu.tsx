@@ -20,7 +20,7 @@ type FileContextItem = {
 type ContextMenuAction = {
   key: string;
   label: string;
-  icon?: LucideIcon;
+  icon: LucideIcon;
   onSelect?: () => void;
   isDanger?: boolean;
   isDisabled?: boolean;

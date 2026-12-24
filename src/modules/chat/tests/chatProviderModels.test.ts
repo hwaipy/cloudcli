@@ -127,14 +127,14 @@ test('each provider gets its own model from its own storage key', async () => {
     assert.equal(result.current.providerModels.claude, 'claude-stored');
   });
   assert.equal(result.current.providerModels.cursor, 'cursor-stored');
-  assert.equal(result.current.providerModels.codex, 'gpt-6-luna');
+  assert.equal(result.current.providerModels.codex, 'codex-stored');
   assert.equal(result.current.providerModels.opencode, 'opencode-stored');
 });
 
-test('the Luna default migration runs once and keeps later Codex choices', async () => {
+test('the default migration keeps existing and later Codex choices', async () => {
   localStorage.setItem('codex-model', 'gpt-6-sol');
   const first = await renderProviderState();
-  assert.equal(first.result.current.providerModels.codex, 'gpt-6-luna');
+  assert.equal(first.result.current.providerModels.codex, 'gpt-6-sol');
   first.unmount();
 
   localStorage.setItem('codex-model', 'gpt-6-astra');
@@ -245,5 +245,28 @@ test('returning to a known session keeps its permission when the reload fails', 
   await waitFor(() => assert.equal(view.result.current.permissionMode, 'acceptEdits'));
   view.rerender({ id: 'one' });
   await waitFor(() => assert.equal(view.result.current.permissionMode, 'bypassPermissions'));
+  view.unmount();
+});
+
+test('new sessions remember the last creation model across existing-session model changes and remounts', async () => {
+  writeUserPreference('selectedProvider', 'codex');
+  const first = await renderProviderState();
+  await act(async () => {
+    await first.result.current.selectProviderModel('codex', 'gpt-6.3-astra');
+  });
+  await act(async () => {
+    await first.result.current.selectProviderModel('codex', 'gpt-6.2-sol', 'existing-session');
+  });
+  assert.equal(localStorage.getItem('codex-model'), 'gpt-6.3-astra');
+  first.unmount();
+  const next = await renderProviderState();
+  assert.equal(next.result.current.currentProviderModel, 'gpt-6.3-astra');
+  next.unmount();
+});
+
+test('initial default migration preserves a previously selected creation model', async () => {
+  localStorage.setItem('codex-model', 'gpt-6.3-astra');
+  const view = await renderProviderState();
+  assert.equal(view.result.current.providerModels.codex, 'gpt-6.3-astra');
   view.unmount();
 });

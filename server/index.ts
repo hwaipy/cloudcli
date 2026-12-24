@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+
 // Load environment variables before other imports execute.
 import './load-env.js';
 import fs, { promises as fsPromises } from 'fs';
@@ -9,6 +10,7 @@ import http from 'http';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 
+import { createBackupSourceRouter } from '@/modules/backups/index.js';
 import { AppError, findApplicationRoot, getModuleDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
 import {
     closeSessionsWatcher,
@@ -19,6 +21,7 @@ import { chatRunRegistry, createWebSocketServer } from '@/modules/websocket/inde
 
 import { getConnectableHost } from '../shared/networkHosts.js';
 
+import { continuousTasksRoutes, initializeContinuousTasks } from './modules/continuous-tasks/index.js';
 import { createGitModule } from './modules/git/index.js';
 import {
     authenticateToken,
@@ -85,6 +88,8 @@ console.log('SERVER_PORT from env:', process.env.SERVER_PORT);
 const app = express();
 const server = http.createServer(app);
 let stopBackendRegistration: () => void = () => undefined;
+let stopContinuousTasks: (() => void) | undefined;
+
 const queryClaude = providerRuntimeService.getRunner('claude');
 const queryCursor = providerRuntimeService.getRunner('cursor');
 const queryCodex = providerRuntimeService.getRunner('codex');
@@ -180,6 +185,7 @@ app.use('/api/commands', authenticateToken, commandsRoutes);
 
 // Settings API Routes (protected)
 app.use('/api/settings', authenticateToken, settingsRoutes);
+app.use('/api/backups/source', authenticateToken, await createBackupSourceRouter());
 
 app.use('/api/system', authenticateToken, systemRoutes);
 
@@ -200,6 +206,7 @@ app.use('/api/browser-use', authenticateToken, browserUseRoutes);
 // Unified provider MCP routes (protected)
 app.use('/api/providers', authenticateToken, providerRoutes);
 app.use('/api/scheduled-messages', authenticateToken, scheduledMessagesRoutes);
+app.use('/api/continuous-tasks', authenticateToken, continuousTasksRoutes);
 
 // Agent API Routes (uses API key authentication)
 app.use('/api/agent', agentRoutes);
@@ -376,6 +383,7 @@ async function startServer() {
             // Sends anything that came due while the server was not running,
             // then keeps polling.
             initializeScheduledMessageDispatcher(providerRuntimeService);
+            stopContinuousTasks = initializeContinuousTasks();
 
             // Start server-side plugin processes for enabled plugins
             startEnabledPluginServers().catch(err => {
@@ -388,6 +396,7 @@ async function startServer() {
         // Clean up plugin processes on shutdown
         const shutdownRuntimeServices = async () => {
             stopBackendRegistration();
+            stopContinuousTasks?.();
             try {
                 await providerRuntimeService.shutdown();
             } catch (err) {

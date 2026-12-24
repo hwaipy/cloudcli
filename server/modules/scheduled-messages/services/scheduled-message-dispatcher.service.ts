@@ -1,4 +1,4 @@
-import { scheduledMessagesDb, sessionDraftsDb } from '@/modules/database/index.js';
+import { scheduledMessagesDb, sessionDraftsDb, sessionsDb } from '@/modules/database/index.js';
 import type { QueuedSessionMessageRecord, ScheduledMessageRow } from '@/modules/database/index.js';
 import { announceScheduledMessagesChanged } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
 import { chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
@@ -55,7 +55,7 @@ async function sendClaimedQueuedMessage(
 
   // The registry check and run reservation are separate operations. If a run
   // wins that tiny race, put the turn back so the next poll tries again.
-  if (!result.started && (result.code === 'RUN_IN_PROGRESS' || result.error === 'A run was already in progress for this session.')) {
+  if (!result.started && (result.code === 'RUN_IN_PROGRESS' || result.code === 'SESSION_ARCHIVED' || result.error === 'A run was already in progress for this session.')) {
     sessionDraftsDb.restoreQueuedMessage(candidate);
     return false;
   }
@@ -79,12 +79,13 @@ function isSessionBusy(sessionId: string, runtime: ProviderRuntimeGateway): bool
 /** Sends every persisted queued turn whose session is currently idle. */
 export async function dispatchQueuedMessages(runtime: ProviderRuntimeGateway, sessionId?: string): Promise<number> {
   const candidates = sessionDraftsDb.listQueuedMessages()
-    .filter((candidate) => !sessionId || candidate.sessionId === sessionId);
+    .filter((candidate) => (!sessionId || candidate.sessionId === sessionId)
+      && sessionsDb.getSessionListState(candidate.sessionId) !== 'archived');
   let claimed = 0;
 
   await Promise.all(candidates.map(async (initial) => {
     let candidate: QueuedSessionMessageRecord | undefined = initial;
-    while (candidate && !isSessionBusy(candidate.sessionId, runtime)) {
+    while (candidate && sessionsDb.getSessionListState(candidate.sessionId) !== 'archived' && !isSessionBusy(candidate.sessionId, runtime)) {
       if (!sessionDraftsDb.claimQueuedMessage(candidate)) {
         // A newer append changed the claim token; retry with the new head.
         candidate = sessionDraftsDb.listQueuedMessages().find((item) => item.sessionId === initial.sessionId);

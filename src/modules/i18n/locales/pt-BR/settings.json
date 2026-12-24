@@ -133,7 +133,8 @@
     "browser": "Navegador",
     "notifications": "Notificações",
     "plugins": "Plugins",
-    "about": "Sobre"
+    "about": "Sobre",
+    "performance": "Performance"
   },
   "notifications": {
     "title": "Notificações",

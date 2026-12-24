@@ -1,13 +1,15 @@
 import type { TFunction } from 'i18next';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
+import { mutateOptimistically } from '@/shared/hooks/useOptimisticResources';
+import { startVisiblePolling,clearDesktopSessionNotifications,getHubStorageKey,isHubRuntime } from '@/shared/utils';
 import type { ConversationSearchStream } from '@/shared/hubSearch';
 import { openConversationSearch } from '@/shared/hubSearch';
-import { clearDesktopSessionNotifications, getHubStorageKey, isHubRuntime } from '@/shared/utils';
 import { usePaletteOps } from '@/modules/command-palette';
 import { filterProjects, getAllSessions, sortProjects } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import { clearLegacyStarredProjectIds, readLegacyStarredProjectIds, readProjectSortOrder } from '@/modules/sidebar/utils/sidebarStoredPreferences';
 import { api } from '@/shared/api';
+import { WebSocketContext } from '@/shared/context/WebSocketContext';
 import type { ActiveSidebarRename, ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, PendingSidebarDeletion, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, SessionTitleSearchResult, SessionWithProvider, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
 import { hasHydratedUserPreferences, readUserPreference, subscribeToUserPreferences, writeUserPreference } from '@/shared/userSettings';
 
@@ -26,20 +28,6 @@ function readExpandedProjects(): Set<string> | null {
     return null;
   }
 }
-
-type ArchivedSessionsApiPayload = {
-  success?: boolean;
-  data?: {
-    sessions?: ArchivedSessionListItem[];
-  };
-};
-
-type ArchivedProjectsApiPayload = {
-  success?: boolean;
-  data?: {
-    projects?: ArchivedProjectListItem[];
-  };
-};
 
 type RecentConversationsApiPayload = {
   success?: boolean;
@@ -97,6 +85,7 @@ export function useSidebarController({
   keepProjectsExpanded = false,
 }: UseSidebarControllerArgs) {
   const paletteOps = usePaletteOps();
+  const subscribe = useContext(WebSocketContext)?.subscribe;
   // Retain the initial storage snapshot without mutating a ref during initialization.
   const [initialExpandedProjects] = useState(() => keepProjectsExpanded ? readExpandedProjects() : null);
   const restoredExpandedProjects = useRef(initialExpandedProjects);
@@ -174,7 +163,8 @@ export function useSidebarController({
   const [archivedProjects, setArchivedProjects] = useState<ArchivedProjectListItem[]>([]);
   // Stashed sessions are persisted by each backend and grouped just like archived sessions.
   // Old/offline backends must not make an unavailable collection look empty.
-  const [stashedUnavailable,setStashedUnavailable]=useState(false);
+  // Failures and partial backend results stay visible instead of masquerading as an empty collection.
+  const [collectionWarning, setCollectionWarning] = useState('');
   // Persisted stashed folders include empty projects, not just folders inferred from session rows.
   const [stashedProjects, setStashedProjects] = useState<ArchivedProjectListItem[]>([]);
   const [stashedSessions, setStashedSessions] = useState<ArchivedSessionListItem[]>([]);
@@ -252,55 +242,63 @@ export function useSidebarController({
     onRefreshRef.current = onRefresh;
   }, [onRefresh]);
 
-  const fetchArchivedSessions = useCallback(async () => {
-    setIsArchivedSessionsLoading(true);
+  // Reuse an in-flight list read; mutation reconciliation requests a fresh read after it.
+  const collectionsLoadedRef = useRef(false);
+  const collectionsPendingRef = useRef<Promise<void> | null>(null);
+  const fetchArchivedSessions = useCallback(async (afterMutation = false): Promise<void> => {
+    while (collectionsPendingRef.current) {
+      await collectionsPendingRef.current;
+      if (!afterMutation) return;
+    }
+    const pending = (async () => {
+    setIsArchivedSessionsLoading(!collectionsLoadedRef.current);
 
     try {
-      const [archivedProjectsResponse, archivedSessionsResponse, stashedResponse, stashedProjectsResponse] = await Promise.all([
-        api.archivedProjects(),
-        api.getArchivedSessions(),
-        typeof api.getStashedSessions==='function'?api.getStashedSessions().catch(()=>null):Promise.resolve(null),
-        typeof api.stashedProjects === 'function' ? api.stashedProjects().catch(() => null) : Promise.resolve(null),
-      ]);
-
-      if (!archivedProjectsResponse.ok) {
-        throw new Error(`Failed to load archived projects: ${archivedProjectsResponse.status}`);
-      }
-
-      if (!archivedSessionsResponse.ok) {
-        throw new Error(`Failed to load archived sessions: ${archivedSessionsResponse.status}`);
-      }
-
-      const archivedProjectsPayload = (await archivedProjectsResponse.json()) as ArchivedProjectsApiPayload;
-      const archivedSessionsPayload = (await archivedSessionsResponse.json()) as ArchivedSessionsApiPayload;
-      const nextProjects = Array.isArray(archivedProjectsPayload.data?.projects) ? archivedProjectsPayload.data.projects : [];
-      const archivedProjectIds = new Set(nextProjects.map((project) => project.projectId));
-      const nextStandaloneSessions = Array.isArray(archivedSessionsPayload.data?.sessions)
-        ? archivedSessionsPayload.data.sessions.filter((session) => !session.projectId || !archivedProjectIds.has(session.projectId))
-        : [];
-
-      setStashedUnavailable(typeof api.getStashedSessions==='function'&&!stashedResponse?.ok);
-      if(stashedResponse?.ok){const payload=await stashedResponse.json() as ArchivedSessionsApiPayload;setStashedSessions(payload.data?.sessions??[]);}
-      if (stashedProjectsResponse?.ok) {
-        const payload = await stashedProjectsResponse.json() as ArchivedProjectsApiPayload;
-        setStashedProjects(payload.data?.projects ?? []);
-      }
-      setArchivedProjects(nextProjects);
-      setArchivedSessions(Array.isArray(archivedSessionsPayload.data?.sessions)?archivedSessionsPayload.data.sessions:nextStandaloneSessions);
+      const requests = [
+        { label: '归档项目', key: 'projects', load: () => api.archivedProjects(), commit: (rows: unknown[]) => setArchivedProjects(rows as ArchivedProjectListItem[]) },
+        { label: '归档会话', key: 'sessions', load: () => api.getArchivedSessions(), commit: (rows: unknown[]) => setArchivedSessions(rows as ArchivedSessionListItem[]) },
+        { label: '挂起会话', key: 'sessions', load: () => api.getStashedSessions(), commit: (rows: unknown[]) => setStashedSessions(rows as ArchivedSessionListItem[]) },
+        { label: '挂起项目', key: 'projects', load: () => api.stashedProjects(), commit: (rows: unknown[]) => setStashedProjects(rows as ArchivedProjectListItem[]) },
+      ];
+      const warnings = new Set<string>();
+      await Promise.all(requests.map(async request => {
+        try {
+          const response = await request.load();
+          if (!response.ok) throw new Error('List unavailable');
+          const body = await response.json() as { data?: Record<string, unknown> & { unavailableBackends?: Array<{ name: string; cached: boolean }> } };
+          const rows = body.data?.[request.key];
+          if (!Array.isArray(rows)) throw new Error('Invalid list');
+          request.commit(rows);
+          collectionsLoadedRef.current = true;
+          for (const backend of body.data?.unavailableBackends ?? []) warnings.add(`${backend.name} 暂不可用${backend.cached ? '（保留已加载列表）' : '（尚未加载其列表）'}`);
+        } catch {
+          warnings.add(`${request.label}加载失败，请检查连接后重试`);
+        }
+      }));
+      setCollectionWarning([...warnings].join('；'));
     } catch (error) {
-      console.error('[Sidebar] Failed to load archived sessions:', error);
+      console.error('[Sidebar] Failed to load session collections:', error);
+      setCollectionWarning('列表加载失败，请检查连接后重试；现有内容已保留。');
     } finally {
+      collectionsPendingRef.current = null;
       setIsArchivedSessionsLoading(false);
     }
+    })();
+    collectionsPendingRef.current = pending;
+    return pending;
   }, []);
+
+  const refreshSessionCollections = useCallback(() => fetchArchivedSessions(true), [fetchArchivedSessions]);
+
+  // Automatic Stashed activation must leave this collection immediately, including on other devices.
+  useEffect(() => subscribe?.(event => {
+    if (event.kind === 'session_list_state_changed' || event.kind === 'project_list_state_changed'
+      || event.kind === 'websocket_reconnected') void fetchArchivedSessions();
+  }), [subscribe, fetchArchivedSessions]);
 
   useEffect(()=>{
     if(searchMode!=='stashed' && searchMode!=='archived')return;
-    // eslint-disable-next-line react/set-state-in-effect -- Synchronize persisted navigation preferences and cancellable backend list/search lifecycles.
-    void fetchArchivedSessions();
-    const refresh=()=>void fetchArchivedSessions();
-    const timer=setInterval(refresh,10000);window.addEventListener('focus',refresh);
-    return()=>{clearInterval(timer);window.removeEventListener('focus',refresh);};
+    return startVisiblePolling(fetchArchivedSessions, 10000);
   },[searchMode,fetchArchivedSessions]);
 
   const fetchRecentConversationsPage = useCallback(async (offset: number, append: boolean) => {
@@ -910,20 +908,22 @@ export function useSidebarController({
     // `projectId` is the DB primary key; the rename API resolves the path
     // through the `projects` table before writing the new display name.
     async (projectId: string, nextName: string) => {
-      try {
+        setActiveRename(null);
+    try {
+      await mutateOptimistically('project', projectId, { title: nextName }, async () => {
         const response = await api.renameProject(projectId, nextName);
         if (response.ok) {
-          await paletteOps.refreshProjects();
+          await Promise.all([Promise.resolve(paletteOps.refreshProjects()), fetchArchivedSessions(true)]);
         } else {
-          console.error('Failed to rename project');
+          throw new Error(`重命名项目失败（HTTP ${response.status}）。`);
         }
-      } catch (error) {
+      });
+    } catch (error) {
         console.error('Error renaming project:', error);
-      } finally {
-        setActiveRename(null);
+        alert(error instanceof Error ? error.message : '重命名项目失败，已恢复原名称。');
       }
     },
-    [paletteOps],
+    [paletteOps, fetchArchivedSessions],
   );
 
   const showDeleteSessionConfirmation = useCallback(
@@ -951,6 +951,7 @@ export function useSidebarController({
     setPendingDeletion(null);
 
     try {
+      await mutateOptimistically('session', sessionId, { hidden: true }, async () => {
       const response = await api.deleteSession(sessionId, hardDelete);
 
       if (response.ok) {
@@ -966,7 +967,7 @@ export function useSidebarController({
           }
           return remaining;
         });
-        await fetchArchivedSessions();
+        await fetchArchivedSessions(true);
       } else {
         const errorText = await response.text();
         console.error('[Sidebar] Failed to delete session:', {
@@ -975,6 +976,7 @@ export function useSidebarController({
         });
         alert(t('messages.deleteSessionFailed'));
       }
+    });
     } catch (error) {
       console.error('[Sidebar] Error deleting session:', error);
       alert(t('messages.deleteSessionError'));
@@ -1046,11 +1048,14 @@ export function useSidebarController({
     // them all means one failure does not hide the sessions that did go.
     const outcomes = await Promise.allSettled(
       sessionIds.map(async (sessionId) => {
+        await mutateOptimistically('session', sessionId, { hidden: true }, async () => {
         const response = await api.deleteSession(sessionId, hardDelete);
         if (!response.ok) {
           const errorText = await response.text();
           throw new Error(`status ${response.status}: ${errorText}`);
         }
+        onSessionDelete?.(sessionId);
+        });
         return sessionId;
       }),
     );
@@ -1072,7 +1077,7 @@ export function useSidebarController({
 
     if (deletedSessionIds.length > 0) {
       const deletedIdSet = new Set(deletedSessionIds);
-      deletedSessionIds.forEach((sessionId) => onSessionDelete?.(sessionId));
+      // Successful rows were committed as their individual requests completed.
       // Same bookkeeping as the single delete, batched: the recents feed is not
       // refetched here, so the rows that just went are pruned from it by hand.
       // Counted outside the updater so both updaters stay pure: React may run an
@@ -1084,7 +1089,7 @@ export function useSidebarController({
       if (removed > 0) {
         setRecentConversationsTotal((total) => Math.max(0, total - removed));
       }
-      await fetchArchivedSessions();
+      await fetchArchivedSessions(true);
     }
 
     if (failedSessionIds.length > 0) {
@@ -1128,11 +1133,13 @@ export function useSidebarController({
     setDeletingProjects((prev) => new Set([...prev, project.projectId]));
 
     try {
+      await mutateOptimistically('project', project.projectId, { hidden: true }, async () => {
       const response = await api.deleteProject(project.projectId, deleteData);
 
       if (response.ok) {
         clearDesktopSessionNotifications(getAllSessions(project).map(session => session.id), project.__hubBackendId);
         onProjectDelete?.(project.projectId);
+        await fetchArchivedSessions(true);
       } else {
         const data = (await response.json()) as { error?: string | { message?: string } };
         const err = data.error;
@@ -1140,6 +1147,7 @@ export function useSidebarController({
           typeof err === 'string' ? err : err && typeof err === 'object' && err.message ? err.message : t('messages.deleteProjectFailed');
         alert(message);
       }
+    });
     } catch (error) {
       console.error('Error deleting project:', error);
       alert(t('messages.deleteProjectError'));
@@ -1150,7 +1158,7 @@ export function useSidebarController({
         return next;
       });
     }
-  }, [pendingDeletion, onProjectDelete, t]);
+  }, [pendingDeletion, onProjectDelete, fetchArchivedSessions, t]);
 
   const handleProjectSelect = useCallback(
     (project: Project) => {
@@ -1187,6 +1195,7 @@ export function useSidebarController({
 
   const restoreArchivedProject = useCallback(async (projectId: string) => {
     try {
+      await mutateOptimistically('project', projectId, { state: 'project' }, async () => {
       const response = await api.restoreProject(projectId);
       if (!response.ok) {
         const errorText = await response.text();
@@ -1200,8 +1209,9 @@ export function useSidebarController({
 
       await Promise.all([
         Promise.resolve(onRefresh()),
-        fetchArchivedSessions(),
+        fetchArchivedSessions(true),
       ]);
+    });
     } catch (error) {
       console.error('[Sidebar] Error restoring project:', error);
       alert(t('messages.restoreProjectError', 'Error restoring project. Please try again.'));
@@ -1210,6 +1220,7 @@ export function useSidebarController({
 
   const restoreArchivedSession = useCallback(async (sessionId: string) => {
     try {
+      await mutateOptimistically('session', sessionId, { state: 'project' }, async () => {
       const response = await api.restoreSession(sessionId);
       if (!response.ok) {
         const errorText = await response.text();
@@ -1223,8 +1234,9 @@ export function useSidebarController({
 
       await Promise.all([
         Promise.resolve(onRefresh()),
-        fetchArchivedSessions(),
+        fetchArchivedSessions(true),
       ]);
+    });
     } catch (error) {
       console.error('[Sidebar] Error restoring session:', error);
       alert(t('messages.restoreSessionError', 'Error restoring session. Please try again.'));
@@ -1257,7 +1269,9 @@ export function useSidebarController({
         setActiveRename(null);
         return;
       }
-      try {
+        setActiveRename(null);
+    try {
+      await mutateOptimistically('session', sessionId, { title: trimmed }, async () => {
         const response = await api.renameSession(sessionId, trimmed);
         if (response.ok) {
           // onRefresh reloads projects, not the recents feed, so a row renamed
@@ -1269,19 +1283,18 @@ export function useSidebarController({
               ? { ...conversation, sessionTitle: trimmed }
               : conversation
           )));
-          await onRefresh();
+          await Promise.all([Promise.resolve(onRefresh()), fetchArchivedSessions(true)]);
         } else {
           console.error('[Sidebar] Failed to rename session:', response.status);
           alert(t('messages.renameSessionFailed'));
         }
-      } catch (error) {
+      });
+    } catch (error) {
         console.error('[Sidebar] Error renaming session:', error);
         alert(t('messages.renameSessionError'));
-      } finally {
-        setActiveRename(null);
       }
     },
-    [onRefresh, t],
+    [onRefresh, fetchArchivedSessions, t],
   );
 
   /**
@@ -1348,8 +1361,8 @@ export function useSidebarController({
     archivedSessions: filteredArchivedSessions,
     stashedSessions,
     stashedProjects,
-    stashedUnavailable,
-    refreshSessionCollections: fetchArchivedSessions,
+    collectionWarning,
+    refreshSessionCollections,
     archivedSessionsCount: archivedProjects.length + archivedSessions.length,
     isArchivedSessionsLoading,
     recentConversations: recentConversationsWithCurrentTitles,

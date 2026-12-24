@@ -49,8 +49,10 @@ type LazyMessageRowProps = {
   geometryKey?: object;
   /** Current content-box width, measured by the owning pane. */
   rowWidth?: number;
-  /** Stable outlines never use estimated placeholders. */
+  /** Prefer exact geometry; large cold outlines may explicitly opt into windowing. */
   stableLayout?: boolean;
+  /** Large outlines must bound cold Markdown mounts before exact heights exist. */
+  allowEstimatedHeight?: boolean;
   /** Mirrors the row's own `data-message-timestamp`, present even while unmounted. */
   timestamp: ChatMessage['timestamp'] | undefined;
   /**
@@ -68,6 +70,7 @@ export default function LazyMessageRow({
   geometryKey,
   rowWidth,
   stableLayout = false,
+  allowEstimatedHeight = false,
   timestamp,
   initiallyNearViewport,
   children,
@@ -79,7 +82,7 @@ export default function LazyMessageRow({
   // A row leaving the viewport retains its exact local dimensions.
   const [measuredGeometry, setMeasuredGeometry] = useState<{ width: number; height: number } | null>(null);
   const exact = priorGeometry.source === geometryKey && priorGeometry.size && rowWidth !== undefined && Math.abs(priorGeometry.size.width - rowWidth) < 0.01;
-  const canVirtualize = lazyRows !== null && (!stableLayout || Boolean(exact));
+  const canVirtualize = lazyRows !== null && (!stableLayout || allowEstimatedHeight || Boolean(exact));
   const elementRef = useRef<HTMLDivElement | null>(null);
 
   const handleNearViewportChange = useCallback((nextIsNearViewport: boolean) => {
@@ -112,8 +115,12 @@ export default function LazyMessageRow({
     if (!isMounted || !geometryKey || !elementRef.current) return;
     return observeGeometry(elementRef.current, geometryKey);
   }, [isMounted, geometryKey]);
+  const currentGeometry = geometryKey ? rowGeometry.get(geometryKey) : undefined;
+  const knownHeight = measuredGeometry && measuredGeometry.width === rowWidth ? measuredGeometry.height
+    : exact ? priorGeometry.size?.height
+      : currentGeometry?.width === rowWidth ? currentGeometry?.height : undefined;
   const height = stableLayout
-    ? measuredGeometry && measuredGeometry.width === rowWidth ? measuredGeometry.height : priorGeometry.size?.height
+    ? knownHeight ?? (allowEstimatedHeight ? measuredGeometry?.height ?? currentGeometry?.height ?? ESTIMATED_ROW_HEIGHT_PX : undefined)
     : measuredGeometry?.height ?? ESTIMATED_ROW_HEIGHT_PX;
 
   return (

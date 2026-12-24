@@ -10,11 +10,12 @@ import { sessionsService } from '@/modules/providers/services/sessions.service.j
 import type { NormalizedMessage } from '@/shared/types.js';
 test('every history layer enforces session access and keeps responses private', async () => {
     const original = sessionsDb.getSessionById;
-    const saved = { outline: sessionsService.fetchOutline, calls: sessionsService.fetchHistoryCalls, liveCalls: sessionsService.fetchLiveHistoryCalls, detail: sessionsService.fetchHistoryDetail, asset: sessionsService.fetchHistoryAsset };
+    const saved = { unchanged: sessionsService.isOutlineUnchanged, outline: sessionsService.fetchOutline, calls: sessionsService.fetchHistoryCalls, liveCalls: sessionsService.fetchLiveHistoryCalls, detail: sessionsService.fetchHistoryDetail, asset: sessionsService.fetchHistoryAsset };
     const oldShare = process.env.CLOUDCLI_SHARE_SESSIONS;
     delete process.env.CLOUDCLI_SHARE_SESSIONS;
     sessionsDb.getSessionById = ((id: string, owner: number) => id === 'owned' && owner === 1 ? { session_id: id, provider: 'codex' } : undefined) as never;
     const message: NormalizedMessage = { id: 'text', sessionId: 'owned', provider: 'codex', kind: 'text', role: 'assistant', content: 'reply', timestamp: '2026-11-20T00:00:00Z' };
+    sessionsService.isOutlineUnchanged = async (_id, revision) => revision === 'snapshot';
     sessionsService.fetchOutline = async () => ({ messages: [message], total: 1, offset: 0, limit: null, hasMore: false, historyRevision: 'snapshot' });
     sessionsService.fetchHistoryCalls = async () => ({ calls: [], total: 0, offset: 0, hasMore: false });
     sessionsService.fetchHistoryDetail = async () => message;
@@ -61,6 +62,13 @@ test('every history layer enforces session access and keeps responses private', 
             assert.equal(anonymous.status, 401);
             await anonymous.arrayBuffer();
         }
+        for (const [revision, user, status] of [['snapshot', '1', 304], ['obsolete', '1', 200], ['snapshot', '2', 404], ['snapshot', '0', 401]] as const) {
+            const result = await fetch(`${base}/api/providers/sessions/owned/messages?view=outline&revision=${revision}`, { headers: { 'x-test-user': user } });
+            assert.equal(result.status, status);
+            assert.equal(result.headers.get('cache-control'), status === 304 || status === 200 ? 'private, no-store' : null);
+            if (status === 304) assert.equal((await result.arrayBuffer()).byteLength, 0);
+            else await result.arrayBuffer();
+        }
         for (const [user, status] of [['1', 200], ['2', 404], ['0', 401]] as const) {
             const result = await fetch(`${base}/api/providers/sessions/owned/history/live_revision/live-calls`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-test-user': user }, body: JSON.stringify({ ids: ['tool'] }) });
             assert.equal(result.status, status);
@@ -73,6 +81,7 @@ test('every history layer enforces session access and keeps responses private', 
     finally {
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
         sessionsDb.getSessionById = original;
+        sessionsService.isOutlineUnchanged = saved.unchanged;
         sessionsService.fetchOutline = saved.outline;
         sessionsService.fetchHistoryCalls = saved.calls;
         sessionsService.fetchLiveHistoryCalls = saved.liveCalls;

@@ -10,8 +10,11 @@ import type { Duplex } from 'node:stream';
 import mime from 'mime-types';
 import { WebSocket, WebSocketServer } from 'ws';
 
+import { createMessageArchiveStore, handleMessageArchiveRequest } from '@/modules/message-sync/index.js';
+import { createBackupManager } from '@/modules/backups/index.js';
 import { createHubIdentityAssertion } from '@/shared/hub-identity.js';
 
+import { acknowledgeRequestBytes } from './request-byte-meter.service.js';
 import { createHubAuthService, HubAuthError } from './hub-auth.service.js';
 
 type HubBackend = { id: string; name: string; color?: string; url: URL | null; registeredAt?: number; lastConnectedAt?: number | null; online?: boolean; keyConfigured?: boolean };
@@ -161,8 +164,9 @@ function selectedBackendOrError(request: IncomingMessage, response: ServerRespon
 }
 
 function sendJson(response: ServerResponse, status: number, payload: unknown): void {
-  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  response.end(JSON.stringify(payload));
+  const body=JSON.stringify(payload);
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length':Buffer.byteLength(body), 'Cache-Control': 'no-store' });
+  response.end(body);
 }
 
 async function readJsonRequestBody(request: IncomingMessage, maxBytes = 8192): Promise<Record<string, unknown>> {
@@ -295,7 +299,7 @@ function proxyHeaders(request: IncomingMessage, backend: RoutableHubBackend, ide
   return headers;
 }
 
-function proxyHttp(request: IncomingMessage, response: ServerResponse, backend: RoutableHubBackend, identityAssertion?: string): void {
+function proxyHttp(request: IncomingMessage, response: ServerResponse, backend: RoutableHubBackend, identityAssertion?: string, requestBody?:Buffer): void {
   const transport = backend.url.protocol === 'https:' ? https : http;
   const upstream = transport.request(backend.url, {
     method: request.method,
@@ -313,7 +317,7 @@ function proxyHttp(request: IncomingMessage, response: ServerResponse, backend: 
   });
   request.on('aborted', () => upstream.destroy());
   response.on('close', () => upstream.destroy());
-  request.pipe(upstream);
+  if(requestBody)upstream.end(requestBody);else request.pipe(upstream);
 }
 
 function writeSocketError(socket: Duplex, status: number, text: string): void {
@@ -423,6 +427,7 @@ export function createHubServer(config: HubConfiguration): http.Server {
   const registrationKeys = new Map<string, string>();
   const connections = new Map<string, WebSocket>();
   const authService = createHubAuthService(config.authFile);
+  const messageArchive = createMessageArchiveStore(path.join(path.dirname(config.authFile), 'message-archive'));
   const registrationServer = new WebSocketServer({ noServer: true, maxPayload: 8192 });
   const socketLiveness = new Map<WebSocket, boolean>();
   const listBackends = (): HubBackend[] => {
@@ -445,6 +450,11 @@ export function createHubServer(config: HubConfiguration): http.Server {
     }
     return [...available.values()];
   };
+
+  const backups = createBackupManager(path.join(path.dirname(config.authFile), 'backups'), path.join(path.dirname(config.authFile), 'message-archive'), () => {
+    const account = JSON.parse(fs.readFileSync(config.authFile, 'utf8')) as { users: Array<{ id: string; username: string; isAdmin: boolean; avatar?: string }> };
+    return { basePath: config.basePath, defaultBackendId: config.defaultBackendId, backends: listBackends().map(({ id, name, color, url }) => ({ id, name, color, url: url?.origin ?? null })), users: account.users.map(({ id, username, isAdmin, avatar }) => ({ id, username, isAdmin, avatar })) };
+  });
 
   registrationServer.on('connection', (socket, request) => {
     socketLiveness.set(socket, true);
@@ -568,6 +578,23 @@ export function createHubServer(config: HubConfiguration): http.Server {
       return;
     }
 
+    if (pathname.startsWith('/hub/admin/backups')) {
+      if (pathname === '/hub/admin/backups' && request.method === 'GET') { sendJson(response, 200, await backups.status()); return; }
+      if (pathname === '/hub/admin/backups' && request.method === 'PUT') {
+        try { sendJson(response, 200, await backups.save(await readJsonRequestBody(request))); }
+        catch (error) { sendJson(response, 400, { error: (error as Error).message }); } return;
+      }
+      if (pathname === '/hub/admin/backups/run' && request.method === 'POST') {
+        try { sendJson(response, 202, await backups.run()); } catch (error) { sendJson(response, 409, { error: (error as Error).message }); } return;
+      }
+      if (pathname === '/hub/admin/backups/recovery-key' && request.method === 'POST') {
+        const recoveryKey = await backups.recoveryKey();
+        response.setHeader('Content-Disposition', 'attachment; filename="cloudcli-backup-recovery-key.txt"');
+        response.setHeader('Cache-Control', 'no-store'); response.writeHead(200, { 'Content-Type': 'text/plain' }); response.end(recoveryKey); return;
+      }
+      sendJson(response, 404, { error: 'Backup endpoint not found' }); return;
+    }
+
     if (pathname === '/hub/admin/backends' && request.method === 'GET') {
       sendJson(response, 200, {
         backends: listBackends().map(({ id, name, color, online, keyConfigured, registeredAt, lastConnectedAt }) => ({
@@ -647,6 +674,15 @@ export function createHubServer(config: HubConfiguration): http.Server {
   };
 
   const server = http.createServer((request, response) => {
+    acknowledgeRequestBytes(request,response);
+    // Archive handling is asynchronous and runs before proxy availability checks.
+    void handleMessageArchiveRequest(request,response,messageArchive,
+      id=>registrationKeyMatches(request,registeredBackends.get(id)?.keyHash),
+      ()=>authService.authenticate(bearerToken(request)),listBackends).then(handled=>{
+      if(handled!==true)routeRequest(request,response,Buffer.isBuffer(handled)?handled:undefined);
+    }).catch(()=>{if(!response.headersSent)sendJson(response,500,{error:'Message archive unavailable'});else response.destroy();});
+  });
+  const routeRequest = (request:IncomingMessage,response:ServerResponse,requestBody?:Buffer) => {
     const pathname = new URL(request.url ?? '/', 'http://hub.local').pathname;
     if (pathname === '/hub/health') { sendJson(response, 200, { status: 'ok' }); return; }
     if (pathname === '/api/user/preferences') {
@@ -661,7 +697,7 @@ export function createHubServer(config: HubConfiguration): http.Server {
       handleHubAuthRequest(request, response, authPath, authService);
       return;
     }
-    if (pathname === '/hub/admin/backends' || pathname.startsWith('/hub/admin/backends/')) {
+    if (pathname === '/hub/admin/backends' || pathname.startsWith('/hub/admin/backends/') || pathname.startsWith('/hub/admin/backups')) {
       void handleHubAdminRequest(request, response, pathname).catch((error) => {
         console.error(`[Hub] Backend management request failed: ${(error as Error).message}`);
         if (!response.headersSent) sendJson(response, 500, { error: 'Hub backend management failed' });
@@ -709,7 +745,7 @@ export function createHubServer(config: HubConfiguration): http.Server {
       const backendKey = registrationKeys.get(backend.id);
       if (!backendKey) { sendJson(response, 503, { error: 'Backend has no active Hub registration key', code: 'HUB_BACKEND_KEY_UNAVAILABLE', backendId: backend.id }); return; }
       const assertion = createHubIdentityAssertion({ hubUserId: identity.id, username: identity.username, isAdmin: identity.isAdmin }, backend.id, backendKey);
-      proxyHttp(request, response, backend, assertion);
+      proxyHttp(request, response, backend, assertion,requestBody);
       return;
     }
     if (config.basePath && pathname.startsWith('/session/')) {
@@ -724,7 +760,8 @@ export function createHubServer(config: HubConfiguration): http.Server {
     if (pathname === config.basePath) { response.writeHead(308, { Location: `${config.basePath}/` }).end(); return; }
     if (pathname.startsWith(`${config.basePath}/`)) { serveStatic(request, response, config, pathname); return; }
     response.writeHead(404).end();
-  });
+  };
+  server.on('close', () => { backups.close(); messageArchive.close(); });
   server.on('upgrade', (request, socket, head) => {
     const pathname = new URL(request.url ?? '/', 'http://hub.local').pathname;
     if (pathname === '/hub/register/ws') {

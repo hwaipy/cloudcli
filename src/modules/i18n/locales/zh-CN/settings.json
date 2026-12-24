@@ -143,7 +143,8 @@
     "admin": "管理员",
     "backends": "后端管理",
     "about": "关于",
-    "usage": "套餐用量"
+    "usage": "套餐用量",
+    "performance": "性能诊断"
   },
   "users": {
     "title": "管理其他账户",

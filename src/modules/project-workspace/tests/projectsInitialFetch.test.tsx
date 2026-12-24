@@ -151,8 +151,14 @@ test('aggregates projects from every Hub server and tags their project and sessi
   await act(async () => { await result.current.refreshProjectsSilently(); });
   assert.equal(result.current.projects.length, 2);
   const offlineProject = result.current.projects.find((project) => project.projectId === 'project-lab');
-  assert.equal(offlineProject?.__hubBackendName, 'New Lab · 离线');
+  assert.equal(offlineProject?.__hubBackendName, 'New Lab · 连接异常');
   assert.equal(offlineProject?.__hubBackendColor, '#10b981');
+  hubBackendsResponse.mockResolvedValue({ ok: true, json: async () => ({ backends: [
+    { id: 'office', name: 'OfficeMac', online: true },
+    { id: 'lab', name: 'New Lab', color: '#10b981', online: false },
+  ] }) });
+  await act(async () => { await result.current.refreshProjectsSilently(); });
+  assert.equal(result.current.projects.find(project => project.projectId === 'project-lab')?.__hubBackendName, 'New Lab · 离线');
 
   const { readDraftText, writeDraftText } = await import('@/shared/chatDrafts');
   const originalProjects = result.current.projects;

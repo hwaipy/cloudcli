@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import '@/modules/i18n';
+import { outgoingMessages } from '@/modules/chat/utils/outgoingMessages';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { clearQueuedMessage, readQueuedMessage } from '@/shared/chatDrafts';
 import type * as ChatDrafts from '@/shared/chatDrafts';
@@ -72,13 +73,13 @@ const render = (processingSessions: SessionActivityMap, withServerEvents = false
       processingSessions,
       canAbortSession: false,
       tokenBudget: null,
-      sendMessage: (message) => { sent.push(message as Record<string, unknown>); return true; },
-      ...(withServerEvents ? {
+      sendMessage: (message) => { sent.push(message as Record<string, unknown>); if (!withServerEvents) queueMicrotask(() => emit({kind:'chat_send_accepted', ...(message as object)})); return true; },
+      ...({
         subscribe: (listener: (event: never) => void) => {
           listeners.add(listener);
           return () => listeners.delete(listener);
         },
-      } : {}),
+      }),
       scrollToBottom: () => undefined,
       addMessage: () => undefined,
       setIsUserScrolledUp: () => undefined,
@@ -110,7 +111,9 @@ const submitAndAnswer = async (view: View, choice: BackgroundSendChoice) => {
 };
 
 beforeEach(() => {
+  outgoingMessages.dispose();
   vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (String(url).endsWith('/api/providers/capabilities')) return new Response(JSON.stringify({data:{deliveryProtocolVersion:1}}));
     if (String(url).includes('/api/assets/files')) {
       return new Response(JSON.stringify({ attachments: [UPLOADED] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
@@ -129,6 +132,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  outgoingMessages.dispose();
   vi.unstubAllGlobals();
   localStorage.clear();
 });

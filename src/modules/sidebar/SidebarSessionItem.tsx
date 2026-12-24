@@ -1,20 +1,22 @@
 import type { TFunction } from 'i18next';
-import { CheckSquare, Loader2, Square } from 'lucide-react';
+import { CheckSquare, Square } from 'lucide-react';
 import type { KeyboardEvent } from 'react';
 import { memo, useEffect, useState } from 'react';
 
+import { SessionActivitySpinner } from '@/modules/sidebar/SessionActivitySpinner';
+import { useObservedGoalStatus, useObservedGoalPresence } from '@/modules/chat';
 import { useOptionalAuth } from '@/modules/auth';
 import { useCompactSidebar } from '@/modules/sidebar/hooks/useCompactSidebar';
 import { useSessionMenuActions } from '@/modules/sidebar/hooks/useSessionMenuActions';
 import SessionNameEditor from '@/modules/sidebar/SessionNameEditor';
 import SessionOptions from '@/modules/sidebar/SessionOptions';
 import SidebarRowOptions from '@/modules/sidebar/SidebarRowOptions';
-import { createSessionViewModel, formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
+import { createSessionViewModel } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import { PROVIDER_LABELS } from '@/shared/constants';
 import { useSessionNeedsInput } from '@/shared/context/SessionInputStatus';
 import type { LLMProvider, Project, ProjectSession, SessionWithProvider } from '@/shared/types';
 import { Tooltip, buttonVariants, useAppContextMenu } from '@/shared/ui';
-import { cn } from '@/shared/utils';
+import { cn, formatCompactAge } from '@/shared/utils';
 
 type SidebarSessionItemProps = {
   project: Project;
@@ -80,6 +82,9 @@ function SidebarSessionItem({
 }: SidebarSessionItemProps) {
   const openContextMenu = useAppContextMenu();
   const needsInput = useSessionNeedsInput(session.id);
+  const goalStatus = useObservedGoalStatus(session.id);
+  const isGoalWork = useObservedGoalPresence(session.id);
+  const goalNotice = ({blocked:'Blocked',paused:'Paused',budgetLimited:'Budget limit',usageLimited:'Usage limit'} as Record<string,string>)[goalStatus || ''];
   const isCompact = useCompactSidebar();
   const sessionView = createSessionViewModel(session, currentTime, t);
   const isSelected = selectedSession?.id === session.id;
@@ -184,7 +189,7 @@ function SidebarSessionItem({
               role="status"
               aria-label={indicatorLabel}
               className={cn(
-                'h-2 w-2 animate-pulse rounded-full',
+                'h-2 w-2 rounded-full',
                 showBackgroundIndicator
                   ? 'bg-purple-500 dark:bg-purple-400'
                   : 'bg-green-500',
@@ -221,11 +226,11 @@ function SidebarSessionItem({
                     {sessionView.sessionName}
                   </div>
                 )}
-                {needsInput ? <span role="status" className="ml-auto shrink-0 text-[11px] font-medium text-amber-600 dark:text-amber-400">Need input</span> : isProcessing ? (
+                {goalNotice ? <span role="status" title="Goal 状态；打开会话查看详情" className="ml-auto shrink-0 text-[11px] font-medium text-amber-600 dark:text-amber-400">{goalNotice}</span> : needsInput ? <span role="status" className="ml-auto shrink-0 text-[11px] font-medium text-amber-600 dark:text-amber-400">Need input</span> : isProcessing ? (
                   <span className="ml-auto flex-shrink-0">
-                    <Tooltip content={t('tooltips.processingSessionIndicator', 'Processing session')} position="top">
+                    <Tooltip content={isGoalWork ? 'Goal 会话运行中' : t('tooltips.processingSessionIndicator', 'Processing session')} position="top">
                       <span className="flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground">
-                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <SessionActivitySpinner goal={isGoalWork} />
                       </span>
                     </Tooltip>
                   </span>
@@ -290,16 +295,16 @@ function SidebarSessionItem({
                     {sessionView.sessionName}
                   </div>
                 )}
-                {needsInput ? <span role="status" className="ml-auto shrink-0 text-[11px] font-medium text-amber-600 dark:text-amber-400">Need input</span> : isProcessing ? (
+                {goalNotice ? <span role="status" title="Goal 状态；打开会话查看详情" className="ml-auto shrink-0 text-[11px] font-medium text-amber-600 dark:text-amber-400">{goalNotice}</span> : needsInput ? <span role="status" className="ml-auto shrink-0 text-[11px] font-medium text-amber-600 dark:text-amber-400">Need input</span> : isProcessing ? (
                   <span
                     className={cn(
                       'ml-auto flex-shrink-0 transition-opacity duration-200',
                       isEditing && 'opacity-0',
                     )}
                   >
-                    <Tooltip content={t('tooltips.processingSessionIndicator', 'Processing session')} position="top">
+                    <Tooltip content={isGoalWork ? 'Goal 会话运行中' : t('tooltips.processingSessionIndicator', 'Processing session')} position="top">
                       <span className="flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground">
-                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <SessionActivitySpinner goal={isGoalWork} />
                       </span>
                     </Tooltip>
                   </span>

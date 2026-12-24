@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import '@/modules/i18n';
+import { outgoingMessages } from '@/modules/chat/utils/outgoingMessages';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import type { PermissionMode, Project, ProjectSession } from '@/shared/types';
 
@@ -30,6 +31,7 @@ const jsonResponse = (body: unknown, status = 200) =>
 // Answers the session gateway only when the test says so, the way a busy
 // server leaves the first request hanging while the user tries again.
 const releaseCreates = async (status = 201) => {
+  await waitFor(() => assert.ok(pendingCreates.length > 0), { timeout: 2000 });
   const waiting = pendingCreates;
   pendingCreates = [];
   await act(async () => {
@@ -50,6 +52,7 @@ const createRequests = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.c
 const renderComposer = (initialSession: ProjectSession | null) => {
   const sent: Array<{ type: string; sessionId?: string; content?: string }> = [];
   const established: string[] = [];
+  const listeners = new Set<(event: never) => void>();
   const view = renderHook(({ session }: { session: ProjectSession | null }) =>
     useChatComposerState({
       selectedProject: PROJECT,
@@ -63,7 +66,8 @@ const renderComposer = (initialSession: ProjectSession | null) => {
       isLoading: false,
       canAbortSession: false,
       tokenBudget: null,
-      sendMessage: (message) => { sent.push(message as { type: string }); },
+      sendMessage: (message) => { sent.push(message as { type: string }); queueMicrotask(() => listeners.forEach(listener => listener({kind:'chat_send_accepted', ...(message as object)} as never))); },
+      subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       onSessionEstablished: (sessionId) => { established.push(sessionId); },
       scrollToBottom: () => undefined,
       addMessage: () => undefined,
@@ -83,10 +87,12 @@ const uploadRequests = () => fetchMock.mock.calls
   .filter(([url, init]) => String(url) === '/api/assets/files' && (init as RequestInit | undefined)?.method === 'POST');
 
 beforeEach(() => {
+  outgoingMessages.dispose();
   pendingCreates = [];
   pendingUploads = [];
   createdCount = 0;
   fetchMock = vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
+    if (String(url).endsWith('/api/providers/capabilities')) return Promise.resolve(jsonResponse({data:{deliveryProtocolVersion:1}}));
     if (String(url) === '/api/providers/sessions' && init?.method === 'POST') {
       return new Promise<Response>((resolve) => { pendingCreates.push({ resolve }); });
     }
@@ -100,6 +106,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  outgoingMessages.dispose();
   vi.unstubAllGlobals();
   localStorage.clear();
 });
@@ -137,11 +144,9 @@ test('a failed session creation does not block the retry', async () => {
   });
   await releaseCreates(500);
   assert.equal(chatSends().length, 0);
-  assert.equal(view.result.current.input, 'hello', 'the text stays for the retry');
-
-  await act(async () => {
-    void view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
-  });
+  assert.equal(view.result.current.input, '', 'text stays in the optimistic outbox');
+  assert.equal(view.result.current.pendingOutgoingMessages[0]?.content, 'hello');
+  await waitFor(() => assert.equal(pendingCreates.length, 1), {timeout:2000});
   await releaseCreates();
 
   assert.equal(createRequests(fetchMock).length, 2);
@@ -163,6 +168,7 @@ test('submitting again while an attachment uploads sends the message once', asyn
     void view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
     void view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
   });
+  await waitFor(() => assert.equal(pendingUploads.length, 1));
   await act(async () => {
     for (const pending of pendingUploads) {
       pending.resolve(jsonResponse({ attachments: [{ name: 'shot.png', mimeType: 'image/png' }] }));
@@ -191,9 +197,9 @@ test('a pending new chat does not hold up a submit in another session', async ()
     void view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
   });
 
-  assert.deepEqual(
+  await waitFor(() => assert.deepEqual(
     chatSends().map((message) => [message.sessionId, message.content]),
     [['session-other', 'elsewhere']],
-  );
+  ));
   await releaseCreates();
 });

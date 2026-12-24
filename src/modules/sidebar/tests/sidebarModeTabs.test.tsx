@@ -51,7 +51,7 @@ const renderTabs = (rowWidth: number, searchMode: SidebarSearchMode) => {
 test('a wide row shows every tab and no overflow menu', () => {
   renderTabs(400, 'projects');
 
-  assert.ok(screen.getByRole('button', { name: 'Activate' }));
+  assert.ok(screen.getByRole('button', { name: 'Active' }));
   assert.ok(screen.getByRole('button', { name: 'Stashed' }));
   assert.ok(screen.getByRole('button', { name: 'Archived' }));
   assert.equal(screen.queryByRole('button',{name:'Conversations'}),null);
@@ -62,7 +62,7 @@ test('a wide row shows every tab and no overflow menu', () => {
 test('a narrow row moves the tabs that no longer fit into the dropdown', () => {
   const changes = renderTabs(220, 'projects');
 
-  assert.ok(screen.getByRole('button', { name: 'Activate' }));
+  assert.ok(screen.getByRole('button', { name: 'Active' }));
   assert.ok(screen.getByRole('button', { name: 'Stashed' }));
   assert.equal(screen.queryByRole('button',{name:'Archived'}),null);
 

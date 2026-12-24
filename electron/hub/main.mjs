@@ -3,6 +3,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { registerSessionShortcut } from './shortcuts.mjs';
+import { createProcessMonitor } from './performance.mjs';
 import { WebUpdates } from './web-updates.mjs';
 import { networkForwardingOptions } from './network-forwarding.mjs';
 import { retainWindowOnClose } from './window-lifecycle.mjs';
@@ -45,6 +47,10 @@ async function apply() {
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => clearInterval(timer));
 app.whenReady().then(async () => {
+const monitor = createProcessMonitor({ readMetrics: () => app.getAppMetrics() });
+monitor.start();
+app.once('before-quit', () => monitor.stop());
+ipcMain.handle('cloudcli-hub:performance', event => { if (!trusted(event)) throw new Error('Untrusted desktop request'); return monitor.snapshot(); });
 const ses = session.defaultSession;
 await ses.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] });
 ses.setPermissionRequestHandler((_contents, permission, callback, details) => {
@@ -71,6 +77,8 @@ win = new BrowserWindow({ width: 1280, height: 860, minWidth: 400, minHeight: 42
   webPreferences: { preload: path.join(root, 'preload.cjs'), additionalArguments: [`--cloudcli-hub-url=${base.href}`], contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, backgroundThrottling: false },
 });
 lifecycle = retainWindowOnClose(app, win);
+const sessionShortcut=registerSessionShortcut({app,window:win});
+ipcMain.handle('cloudcli-hub:consume-new-codex-session',event=>{if(!trusted(event))throw Error('Untrusted desktop request');return sessionShortcut.consumePending();});
 const notifications = await createHubNotifications({ file: path.join(app.getPath('userData'), 'notifications.json'), app, window: win, Notification,
   onState: state => win.webContents.send('cloudcli-hub:notifications-state', state),
   onNavigate: target => win.webContents.send('cloudcli-hub:notification-navigate', target),
@@ -84,6 +92,7 @@ win.webContents.on('will-navigate', (event, url) => { const target = new URL(url
 win.webContents.on('will-attach-webview', (event) => event.preventDefault());
 for (const [channel, handler] of Object.entries({
   'update-state': getState, 'check-updates': check, 'apply-update': apply,
+  'force-resources': async () => { if (checking) await checking; await updates.check(true); await updates.apply(); webState = { phase: 'idle' }; publish(); win.webContents.reload(); },
 })) ipcMain.handle(`cloudcli-hub:${channel}`, (event) => { if (!trusted(event)) throw new Error('Untrusted desktop request'); return handler(); });
 Menu.setApplicationMenu(Menu.buildFromTemplate([
   ...(process.platform === 'darwin' ? [{ label: 'CloudCLI', submenu: [{ role: 'about' }, { label: '检查更新', click: async () => { const state = await check(); await dialog.showMessageBox(win, { message: state.web.phase === 'ready' || state.shell.phase === 'ready' ? '更新已下载，可点击“更新并重启”。' : state.web.phase === 'downloading' || state.shell.phase === 'downloading' ? '更新正在后台下载。' : '更新检查完成。', detail: [state.web.error, state.shell.error].filter(Boolean).join('\n') }); } }, { label: '更新并重启', click: () => { if (updates.pending || shellState.phase === 'ready') void apply(); else void dialog.showMessageBox(win, { message: '当前没有已下载的更新。' }); } }, { type: 'separator' }, { role: 'quit' }] }] : []),

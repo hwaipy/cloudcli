@@ -1,5 +1,9 @@
-import { memo } from 'react';
+import { memo, useCallback, useState } from 'react';
+import { useParams } from 'react-router-dom';
 
+import { StartupLoading } from '@/shared/ui/StartupLoading';
+import { WorkspaceStartupContext } from '@/shared/context/WorkspaceStartupContext';
+import { useProjectMainState } from '@/modules/project-workspace/context/ProjectsStateContext';
 import ProjectEffects from '@/modules/project-workspace/controllers/ProjectEffects';
 import type { ProjectWorkspaceShellProps } from '@/shared/types';
 import ProjectCommandPalette from '@/modules/project-workspace/ProjectCommandPalette';
@@ -13,10 +17,27 @@ function ProjectWorkspaceShell({
   sendMessage,
   navigate,
 }: ProjectWorkspaceShellProps) {
+  const { sessionId } = useParams<{ sessionId?: string }>();
+  const { isLoadingProjects } = useProjectMainState();
+  // Initial startup is atomic: keep mounted children preparing out of sight
+  // until both the list and the requested transcript can be presented.
+  const [startupComplete, setStartupComplete] = useState(false);
+  // Key readiness by session so a retained/background transcript cannot open the gate.
+  const [readySession, setReadySession] = useState<string | null>(null);
+  const reportReady = useCallback((id: string | null, ready: boolean) => {
+    if (ready) setReadySession(id);
+    else setReadySession(current => current === id ? null : current);
+  }, []);
+  if (!startupComplete && !isLoadingProjects && (!sessionId || readySession === sessionId)) {
+    setStartupComplete(true);
+  }
   return (
+    <WorkspaceStartupContext.Provider value={startupComplete ? null : reportReady}>
+    {!startupComplete && <StartupLoading label="正在加载工作区" />}
     <div
       className="fixed inset-0 flex bg-background"
-      style={{ bottom: 'var(--keyboard-height, 0px)' }}
+      aria-hidden={!startupComplete || undefined}
+      style={{ bottom: 'var(--keyboard-height, 0px)', visibility: startupComplete ? 'visible' : 'hidden' }}
     >
       <ProjectEffects navigate={navigate} />
       <ProjectSidebarRegion isMobile={isMobile} />
@@ -32,6 +53,7 @@ function ProjectWorkspaceShell({
 
       <ProjectCommandPalette />
     </div>
+    </WorkspaceStartupContext.Provider>
   );
 }
 

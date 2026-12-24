@@ -1,6 +1,7 @@
 import { Eye, EyeOff, Github, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { formatDateTime24 } from '@/shared/utils';
 import { Button, Input } from '@/shared/ui';
 import type { GithubCredentialItem } from '@/shared/types';
 
@@ -119,7 +120,7 @@ export default function GithubCredentialsSection({
                   <div className="text-xs text-muted-foreground">{credential.description}</div>
                 )}
                 <div className="mt-1 text-xs text-muted-foreground">
-                  {t('apiKeys.github.added')} {new Date(credential.created_at).toLocaleDateString()}
+                  {t('apiKeys.github.added')} {formatDateTime24(credential.created_at, { year: 'numeric', month: 'numeric', day: 'numeric' })}
                 </div>
               </div>
               <div className="flex items-center gap-2">

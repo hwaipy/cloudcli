@@ -35,14 +35,15 @@ test('loading spinner stays indeterminate and keeps the same animation through e
       expect(indicator.querySelector('circle')?.getAttribute('r')).toBe('18');
     }
 });
-test('history progress follows backend indexing then decoded response bytes, including split UTF-8', async () => {
+test('history spinner uses local stages without progress polling and preserves split UTF-8', async () => {
     let headers!: (response: Response) => void;
     mock.history.mockReturnValue(new Promise<Response>(resolve => { headers = resolve; }));
     mock.progress.mockResolvedValue(new Response(JSON.stringify({ data: { stage: 'indexing', completed: 40, total: 100 } })));
     const { result } = renderHook(() => useSessionStore());
     let load!: ReturnType<typeof result.current.fetchFromServer>;
     act(() => { load = result.current.fetchFromServer('progress-session'); });
-    await waitFor(() => expect(result.current.getSessionSlot('progress-session')?.historyProgress?.stage).toBe('indexing'));
+    await waitFor(() => expect(result.current.getSessionSlot('progress-session')?.historyProgress?.stage).toBe('reading'));
+    expect(mock.progress).not.toHaveBeenCalled();
     const body = new TextEncoder().encode(JSON.stringify({ data: { historyRevision: 'v', hasMore: false, total: 1, messages: [{ id: 'one', sessionId: 'progress-session', provider: 'codex', kind: 'text', role: 'assistant', timestamp: '2026-11-20T00:00:00Z', content: '中文回复完整显示' }] } }));
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const response = new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }), { headers: { 'X-History-Bytes': String(body.byteLength), 'Content-Encoding': 'gzip', 'Content-Length': '12' } });

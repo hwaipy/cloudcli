@@ -15,6 +15,8 @@ type DraftRecord = {
 };
 
 type UserDependencies = {
+  /** Rejects queue submissions that target a read-only archived conversation. */
+  beforeQueuedMessageAccepted?: (scope: string) => void;
   /** Updates sidebar recency when a user submits a queued turn. */
   onQueuedMessageAccepted?: (scope: string) => void;
   users: {
@@ -227,6 +229,7 @@ export function createUserService(dependencies: UserDependencies) {
     appendQueuedMessage(userId: number, scopeInput: unknown, queuedMessageInput: unknown) {
       const scope = readDraftScope(scopeInput);
       const message = readQueuedMessageInput(queuedMessageInput);
+      dependencies.beforeQueuedMessageAccepted?.(scope);
       const result = dependencies.drafts.appendQueuedMessage(userId, scope, message);
       dependencies.onQueuedMessageAccepted?.(scope);
       return { success: true, ...result };

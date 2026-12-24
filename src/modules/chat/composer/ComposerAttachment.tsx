@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { FileIcon, XIcon } from 'lucide-react';
 
+import { ChatQuote } from '@/modules/chat/ChatQuote';
+import { isChatQuoteAttachment } from '@/shared/utils';
 import { ImageLightbox } from '@/modules/chat/transcript/ChatMessageImages';
 
 type ComposerAttachmentProps = {
@@ -34,6 +36,8 @@ const ComposerAttachment = ({ file, onRemove, error }: ComposerAttachmentProps) 
     setPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [file, isImage]);
+
+  if (isChatQuoteAttachment(file)) return <ChatQuote file={file} onRemove={onRemove} error={error} />;
 
   return (
     <div className="group relative max-w-full">

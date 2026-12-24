@@ -1,5 +1,7 @@
 import type {
   AnyRecord,
+  CodexGoal,
+  GoalSyncMetadata,
   BackgroundTaskSummary,
   CliVersionProbe,
   FetchHistoryOptions,
@@ -43,6 +45,16 @@ export interface IProviderRuntime {
   /** Releases provider-owned child processes during application shutdown. */
   shutdown?(): void | Promise<void>;
   permissions?: ProviderRuntimePermissionGateway;
+  /** Native persistent goals; callers must not emulate their lifecycle with text markers. */
+  goals?: {
+    /** Memory-only observation; must never start processes or perform I/O. */
+    peek?(sessionId: string): GoalSyncMetadata;
+    read(sessionId: string, options: AnyRecord, context: ProviderRuntimeContext): Promise<CodexGoal | null>;
+    control(sessionId: string, action: 'pause' | 'clear', options: AnyRecord, context: ProviderRuntimeContext): Promise<CodexGoal | null>;
+    /** Updates only an existing objective, preserving native lifecycle and usage. */
+    update?(sessionId: string, objective: string, expectedObjective: string, options: AnyRecord, context: ProviderRuntimeContext): Promise<CodexGoal>;
+    pauseIfActive(sessionId: string): Promise<void>;
+  };
   /**
    * Sessions with background tasks still outstanding, whether or not their
    * turn has ended. Only a runtime that keeps its process open past a turn for
@@ -243,6 +255,9 @@ export interface IProviderSessions {
    * gateway branches on.
    */
   rewindSession?(sessionId: string, keepThroughId: string | null): Promise<void>;
+
+  /** Native history-only revert, preserving the named completed turn and all earlier turns. Never changes files. */
+  revertSession?(sessionId: string, keepThroughId: string): Promise<void>;
 
   /**
    * Reads what one agent of a workflow run did, from the transcript the run

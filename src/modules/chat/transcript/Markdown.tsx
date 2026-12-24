@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { remarkCodexFileCitations } from '@/modules/chat/utils/remarkCodexFileCitations';
 import { MermaidDiagram } from '@/modules/code-editor';
 import { MarkdownImage } from '@/modules/chat/transcript/MarkdownImage';
+import { MarkdownFileLink } from '@/modules/chat/transcript/MarkdownFileLink';
 import { normalizeInlineCodeFences } from '@/modules/chat/utils/chatFormatting';
 import { normalizeLatexDelimiters } from '@/modules/chat/utils/latexDelimiters';
 import { copyTextToClipboard } from '@/shared/utils';
@@ -306,27 +307,26 @@ function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 
         const fileRef = citationPath || (looksLikeFilePath(href) ? decodeFileHref(href) : looksLikeFilePath(linkText) ? linkText : undefined);
 
         if (fileRef && !isExternalHref(href)) {
+          if (/\.(png|jpe?g|webp|gif|avif|bmp|svg)(?:[?#].*)?$/i.test(fileRef)) {
+            return <MarkdownImage src={fileRef} alt={linkText} title={title} />;
+          }
+          const reference = fileRef.trim();
           return (
-            <a
+            <MarkdownFileLink
               href={href || fileRef}
+              filePath={stripLineSuffix(reference)}
+              directory={reference.endsWith('/')}
               title={title}
-              className="cursor-pointer text-blue-600 hover:underline dark:text-blue-400"
-              onClick={(event) => {
-                event.preventDefault();
-                // Normalized once for every branch below: the href arrives
-                // trimmed from the parser, but the link-text fallback keeps a
-                // trailing space (``[`src/foo.ts:12` ]()``), and that space
-                // defeats the `$`-anchored suffix strip.
-                const reference = fileRef.trim();
+              onOpen={() => {
                 if (reference.endsWith('/')) {
                   openDirectory(reference);
-                  return;
+                } else {
+                  openFileInEditor(stripLineSuffix(reference), lineFromRef(reference));
                 }
-                openFileInEditor(stripLineSuffix(reference), lineFromRef(reference));
               }}
             >
               {linkChildren}
-            </a>
+            </MarkdownFileLink>
           );
         }
 

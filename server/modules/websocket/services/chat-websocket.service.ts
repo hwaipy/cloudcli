@@ -26,6 +26,8 @@ import { createNormalizedMessage, generateMessageId, parseIncomingJsonObject } f
 
 /** Sockets that subscribed before a detached queued turn began. */
 const sessionSubscribers = new Map<string, Set<WebSocket>>();
+// An async send admission may finish after its view has already unsubscribed.
+const detachedSessions = new WeakMap<WebSocket, Set<string>>();
 
 /**
  * Trust boundary for client-supplied image attachments: chat.send options come
@@ -246,6 +248,10 @@ function resolveSendTarget(
   }
 
   const provider = session.provider as LLMProvider;
+  if (sessionsDb.getSessionListState(sessionId) === 'archived') {
+    sendProtocolError(ws, 'SESSION_ARCHIVED', 'Archived sessions are read-only.', sessionId, clientMessageReceipt(data));
+    return null;
+  }
   if (!dependencies.runtime.hasRuntime(provider)) {
     sendProtocolError(ws, 'UNSUPPORTED_PROVIDER', `Provider "${provider}" is not available.`, sessionId, clientMessageReceipt(data));
     return null;
@@ -272,6 +278,11 @@ async function dispatchRun(
   recordSendTime = true,
   onAccepted?: () => void,
 ): Promise<{ started: boolean; error: string | null; code?: string }> {
+  if (sessionsDb.getSessionListState(sessionId) === 'archived') {
+    const error = 'Archived sessions are read-only. Move the session to Active before chatting.';
+    if (ws) sendProtocolError(ws, 'SESSION_ARCHIVED', error, sessionId, clientMessageReceipt(data));
+    return { started: false, error, code: 'SESSION_ARCHIVED' };
+  }
   const provider = session.provider as LLMProvider;
   const clientOptions = (data.options ?? {}) as AnyRecord;
   const requestedPermissionMode = typeof clientOptions.permissionMode === 'string'
@@ -287,7 +298,7 @@ async function dispatchRun(
     appSessionId: sessionId,
     provider,
     providerSessionId: session.provider_session_id,
-    connection: ws,
+    connection: ws && !detachedSessions.get(ws)?.has(sessionId) ? ws : null,
     userId,
   });
 
@@ -385,6 +396,7 @@ async function dispatchRun(
     // be taken back. Inside the try so a rewind that throws still releases the
     // run instead of leaving the session processing forever.
     await beforeRun?.(run);
+    sessionsService.activateSessionForChat(sessionId);
     if (recordSendTime) {
       sessionsDb.recordUserMessage(sessionId);
       void broadcastSessionUpserted(sessionId).catch((error) => {
@@ -407,7 +419,7 @@ async function dispatchRun(
     // Confirm before the runtime can synchronously emit thinking/output. The
     // composer clears only on this receipt, never on an unconfirmed status.
     onAccepted?.();
-    run.writer.send(createNormalizedMessage({ kind: 'status', provider, sessionId, text: 'Processing…' }));
+    run.writer.send(createNormalizedMessage({ kind: 'status', provider, sessionId, text: '请求已接受，等待模型返回…' }));
     await dependencies.runtime.run(provider, command, runtimeOptions, run.writer);
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
@@ -587,8 +599,27 @@ async function handleChatAbort(
   });
 }
 
+// Concurrent retries share one provider call; durable receipts cover later retries and restarts.
+const pendingSteers = new Map<string, Promise<void>>();
+async function handleChatSteer(ws: WebSocket, userId: string | number | null, data: AnyRecord, dependencies: ChatWebSocketDependencies): Promise<void> {
+  const id = typeof data.clientMessageId === 'string' ? data.clientMessageId.trim() : '';
+  const sessionId = readRequiredSessionId(data);
+  const key = `${userId}:${sessionId}:${id}`;
+  const accepted = () => Boolean(id && sessionId && Number(userId) > 0 && chatSendReceiptsDb.hasAccepted(Number(userId), sessionId, `steer:${id}`));
+  const unknown = () => Boolean(id && sessionId && Number(userId) > 0 && chatSendReceiptsDb.hasAccepted(Number(userId), sessionId, `steer-pending:${id}`));
+  const unknownResult = () => sendProtocolError(ws, 'STEER_RESULT_UNKNOWN', 'The previous Steer result is unknown. Its payload is retained; it will not be executed twice automatically.', sessionId ?? undefined, { clientMessageId: id });
+  const acknowledge = () => sendJson(ws, { kind: 'chat_steer_accepted', sessionId, clientMessageId: id, userMessageId: `local_steer_${id}` });
+  if (accepted()) { acknowledge(); return; }
+  const pending = id ? pendingSteers.get(key) : undefined;
+  if (pending) { await pending; if (accepted()) acknowledge(); else if (unknown()) unknownResult(); else sendProtocolError(ws, 'STEER_UNAVAILABLE', 'Steer was not accepted.', sessionId ?? undefined, { clientMessageId: id }); return; }
+  if (unknown()) { unknownResult(); return; }
+  const work = Promise.resolve().then(() => performChatSteer(ws, userId, data, dependencies));
+  if (id) pendingSteers.set(key, work);
+  try { await work; } finally { if (pendingSteers.get(key) === work) pendingSteers.delete(key); }
+}
+
 /** Appends text to the currently active Codex turn without starting another run. */
-async function handleChatSteer(
+async function performChatSteer(
   ws: WebSocket,
   userId: string | number | null,
   data: AnyRecord,
@@ -598,6 +629,10 @@ async function handleChatSteer(
   const clientMessageId = typeof data.clientMessageId === 'string' ? data.clientMessageId : '';
   if (!sessionId) {
     sendProtocolError(ws, 'SESSION_ID_REQUIRED', 'chat.steer requires a sessionId.');
+    return;
+  }
+  if (sessionsDb.getSessionListState(sessionId) === 'archived') {
+    sendProtocolError(ws, 'SESSION_ARCHIVED', 'Archived sessions are read-only.', sessionId, { clientMessageId });
     return;
   }
   const run = chatRunRegistry.getRun(sessionId);
@@ -626,25 +661,33 @@ async function handleChatSteer(
   }
   let steerAccepted = false;
   try {
+    if (clientMessageId && numericUserId > 0) chatSendReceiptsDb.recordAccepted(numericUserId, sessionId, `steer-pending:${clientMessageId}`);
     steerAccepted = !!dependencies.runtime.steer && await dependencies.runtime.steer('codex', sessionId, content);
     if (!steerAccepted) {
+      if (clientMessageId && numericUserId > 0) chatSendReceiptsDb.clearAttempt(numericUserId, sessionId, `steer-pending:${clientMessageId}`);
       if (taken) sessionDraftsDb.restoreTakenQueuedMessage(numericUserId, sessionId, taken.message, taken.index);
       sendProtocolError(ws, 'STEER_UNAVAILABLE', 'Codex App Server could not accept this steering message.', sessionId, { clientMessageId });
       return;
     }
+    if (clientMessageId && numericUserId > 0) chatSendReceiptsDb.recordAccepted(numericUserId, sessionId, `steer:${clientMessageId}`);
+    // A filing move can occur while the provider accepts Steer. Preserve its
+    // receipt without resurrecting a session archived during that await.
+    if (sessionsDb.getSessionListState(sessionId) === 'stashed') sessionsService.activateSessionForChat(sessionId);
     sessionsDb.recordUserMessage(sessionId);
     void broadcastSessionUpserted(sessionId).catch((error) => {
       console.error('[Chat] Failed to broadcast steer message order', { sessionId, error });
     });
     run.writer.send(createNormalizedMessage({
-      id: generateMessageId('steer'), kind: 'text', role: 'user',
+      id: clientMessageId ? `local_steer_${clientMessageId}` : generateMessageId('steer'), kind: 'text', role: 'user',
       provider: 'codex', sessionId, content,
       sender: chatMessageSendersDb.getSender(numericUserId),
     }));
-    sendJson(ws, { kind: 'chat_steer_accepted', sessionId, clientMessageId });
+    sendJson(ws, { kind: 'chat_steer_accepted', sessionId, clientMessageId, userMessageId: clientMessageId ? `local_steer_${clientMessageId}` : undefined });
   } catch (error) {
     // Once Codex accepted the instruction, restoring it would send it twice.
-    if (taken && !steerAccepted) sessionDraftsDb.restoreTakenQueuedMessage(numericUserId, sessionId, taken.message, taken.index);
+    // A thrown provider RPC has an unknown outcome. Never restore a queue item
+    // that might already have entered the active turn. Its retry intent is durable.
+    if (steerAccepted && clientMessageId && numericUserId > 0) chatSendReceiptsDb.recordAccepted(numericUserId, sessionId, `steer:${clientMessageId}`);
     sendProtocolError(ws, 'STEER_FAILED', error instanceof Error ? error.message : String(error), sessionId, { clientMessageId });
   }
 }
@@ -734,6 +777,7 @@ function handleChatSubscribe(
       subscribers = new Set();
       sessionSubscribers.set(sessionId, subscribers);
     }
+    detachedSessions.get(ws)?.delete(sessionId);
     subscribers.add(ws);
 
     const lastSeqRaw = (target as AnyRecord).lastSeq;
@@ -759,6 +803,7 @@ function handleChatSubscribe(
 
     sendJson(ws, {
       kind: 'chat_subscribed',
+      supportsUnsubscribe: true,
       sessionId,
       isProcessing,
       lastSeq: run?.lastSeq ?? 0,
@@ -856,12 +901,17 @@ export async function runDetachedChatTurn(
     alreadyRecordedUserSend?: boolean;
     /** Correlation only; never interpreted as a new user instruction. */
     queuedMessageId?: string;
+    /** Lets HTTP Goal controls acknowledge admission without waiting for the full goal lifetime. */
+    onAccepted?: () => void;
   },
   dependencies: ChatWebSocketDependencies,
 ): Promise<{ started: boolean; error: string | null; code?: string }> {
   const session = sessionsDb.getSessionById(input.sessionId);
   if (!session || !canAccessSession(Number(input.userId), input.sessionId)) {
     return { started: false, error: 'The session no longer exists.' };
+  }
+  if (sessionsDb.getSessionListState(input.sessionId) === 'archived') {
+    return { started: false, error: 'Archived sessions are read-only.', code: 'SESSION_ARCHIVED' };
   }
 
   const provider = session.provider as LLMProvider;
@@ -896,6 +946,7 @@ export async function runDetachedChatTurn(
     {},
     undefined,
     !input.alreadyRecordedUserSend,
+    input.onAccepted,
   );
 }
 
@@ -925,7 +976,7 @@ export function handleChatConnection(
         sendProtocolError(ws, 'AUTH_REQUIRED', 'Authentication required.');
         return;
       }
-      if (messageType !== 'chat.subscribe' && messageType !== 'chat.permission-response') {
+      if (messageType !== 'chat.subscribe' && messageType !== 'chat.unsubscribe' && messageType !== 'chat.permission-response') {
         const sessionId = readRequiredSessionId(data);
         if (sessionId && !canAccessSession(numericUserId, sessionId)) {
           sendProtocolError(ws, 'SESSION_NOT_FOUND', 'Session not found.', sessionId);
@@ -949,6 +1000,19 @@ export function handleChatConnection(
         case 'chat.stop-task':
           await handleChatStopTask(ws, data, dependencies);
           return;
+        case 'chat.unsubscribe': {
+          for (const target of Array.isArray(data.sessions) ? data.sessions : []) {
+            const sessionId = typeof target?.sessionId === 'string' ? target.sessionId : '';
+            if (!sessionId) continue;
+            const detached = detachedSessions.get(ws) ?? new Set<string>();
+            detached.add(sessionId); detachedSessions.set(ws, detached);
+            const audience = sessionSubscribers.get(sessionId);
+            audience?.delete(ws);
+            if (!audience?.size) sessionSubscribers.delete(sessionId);
+            chatRunRegistry.detachConnection(sessionId, ws);
+          }
+          return;
+        }
         case 'chat.subscribe':
           handleChatSubscribe(ws, numericUserId, data, dependencies);
           return;
@@ -971,6 +1035,7 @@ export function handleChatConnection(
     connectedClients.delete(ws);
     for (const [sessionId, subscribers] of sessionSubscribers) {
       subscribers.delete(ws);
+      chatRunRegistry.detachConnection(sessionId, ws);
       if (subscribers.size === 0) sessionSubscribers.delete(sessionId);
     }
   });

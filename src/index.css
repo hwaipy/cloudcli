@@ -814,6 +814,24 @@
     box-sizing: border-box;
   }
 
+  /* Keep oversized display math inside its own touch-scrollable viewport. */
+  .katex-display {
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    padding-block: 0.2em;
+  }
+
+  /* Center short formulas, but start wide formulas at their reachable left edge. */
+  .katex-display > .katex,
+  .chat-message .katex-display > .katex {
+    display: block;
+    width: max-content;
+    min-width: 100%;
+    max-width: none;
+  }
+
   /* Hide scrollbar utility for horizontal scroll */
   .scrollbar-hide {
     -ms-overflow-style: none;
@@ -1033,4 +1051,60 @@
 html:has([data-chat-edge-guard="true"]),
 body:has([data-chat-edge-guard="true"]) {
   overscroll-behavior-x: none;
+}
+
+/* Keep the touch quote action away from the system text-selection callout. */
+.transcript-selection-quote {
+  left: var(--quote-selection-left);
+  top: var(--quote-selection-top);
+}
+
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .transcript-selection-quote {
+    left: 50%;
+    top: auto;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+  }
+}
+
+.side-chat-panel {
+  position: relative;
+  width: min(420px, 42vw);
+  min-width: 300px;
+  flex-shrink: 0;
+  height: 100%;
+  border-left: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+  padding-top: 28px;
+}
+.side-chat-launcher {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 56px;
+  border-radius: 28px 0 0 28px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+  box-shadow: -2px 0 8px #0001;
+}
+@media (max-width: 768px) {
+  .side-chat-panel {
+    position: fixed;
+    z-index: 60;
+    right: 0;
+    top: env(safe-area-inset-top, 0px);
+    bottom: max(var(--keyboard-height, 0px), env(safe-area-inset-bottom, 0px));
+    width: calc(100% - 20px);
+    min-width: 0;
+    height: auto;
+    border-radius: 16px 0 0 16px;
+    box-shadow: -8px 0 24px #0002;
+  }
+  .side-chat-launcher { position: fixed; }
 }

@@ -4,6 +4,18 @@ import type { ChatMessage } from '@/shared/types';
 export function foldCodexUpdates(messages: ChatMessage[], provider: string): ChatMessage[] {
   if (provider !== 'codex') return messages;
 
+  // Goal continuations share a gateway run but each native turn emits a final answer.
+  // Keep only the latest such answer outside the work disclosure; a user input is a hard boundary.
+  const supersededFinals = new Set<ChatMessage>();
+  const seenRuns = new Set<string>();
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.type === 'user') seenRuns.clear();
+    else if (message.type === 'assistant' && message.codexPhase === 'final_answer' && message.runId) {
+      if (seenRuns.has(message.runId)) supersededFinals.add(message);
+      seenRuns.add(message.runId);
+    }
+  }
   const result: ChatMessage[] = [];
   let turnStart = 0;
   let userTimestamp: ChatMessage['timestamp'] | undefined;
@@ -16,12 +28,12 @@ export function foldCodexUpdates(messages: ChatMessage[], provider: string): Cha
       continue;
     }
 
-    if (message.type === 'assistant' && message.codexPhase === 'final_answer') {
+    if (message.type === 'assistant' && message.codexPhase === 'final_answer' && !supersededFinals.has(message)) {
       const updateIndices: number[] = [];
       for (let index = turnStart; index < result.length; index += 1) {
         const candidate = result[index];
         if (candidate.type === 'assistant' && !candidate.codexUpdates &&
-          (candidate.codexPhase === 'commentary' || candidate.isToolUse || candidate.isThinking)) {
+          (candidate.codexPhase === 'commentary' || candidate.isToolUse || candidate.isThinking || supersededFinals.has(candidate))) {
           updateIndices.push(index);
         }
       }

@@ -187,12 +187,32 @@ async function withAppServer<T>(
     throw error;
   } finally {
     reader.close();
-    child.kill();
+    // Do not return while this process still holds the native thread writer lock.
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise<void>(resolve => {
+        const timeout = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 3000);
+        child.once('exit', () => { clearTimeout(timeout); resolve(); });
+        child.kill();
+      });
+    }
     launch?.cleanup?.();
   }
 }
 
 export const codexAppServer = {
+  /** History-only native revert for a thread not held by the persistent runtime. */
+  async revertThread(threadId: string, beforeTurnId: string, cwd: string): Promise<string | null> {
+    const project = resolveIsolatedProject({ projectPath: cwd });
+    const launch = project ? await isolatedCodexLaunch(project) : undefined;
+    return withAppServer(async call => {
+      const goal = await call('thread/goal/get', { threadId }) as { goal?: { status?: unknown } };
+      if (goal?.goal?.status === 'active') throw new AppError('会话有活动 Goal，请先暂停后再 Revert。', { code: 'RUN_IN_PROGRESS', statusCode: 409 });
+      await call('thread/resume', { threadId, ...(cwd ? { cwd } : {}) });
+      const result = await call('thread/revert', { threadId, beforeTurnId }) as { thread?: { path?: unknown } };
+      await launch?.syncState?.();
+      return typeof result?.thread?.path === 'string' ? result.thread.path : null;
+    }, launch);
+  },
   /** Reads the signed-in Codex account's rate-limit windows without starting a turn. */
   readRateLimits(): Promise<unknown> {
     return withAppServer((call) => call('account/rateLimits/read', {}));

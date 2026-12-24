@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, GitBranch, Tag } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { formatDateTime24 } from '@/shared/utils';
 import type { GitCommitSummary, CommitGraphRow } from '@/shared/types';
 import { laneColor } from '@/modules/git-panel/utils/commitGraph';
 import { getStatusBadgeClass, parseCommitFiles } from '@/modules/git-panel/utils/gitPanelUtils';
@@ -9,11 +10,11 @@ import GitDiffViewer from '@/modules/git-panel/GitDiffViewer';
 import CommitGraphStrip from '@/modules/git-panel/history/CommitGraphStrip';
 
 function formatDate(dateString: string, locale: string): string {
-  return new Date(dateString).toLocaleDateString(locale || undefined, {
+  return formatDateTime24(dateString, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
-  });
+  }, locale || undefined);
 }
 
 // One "HEAD -> main" / "origin/x" / "tag: v1" decoration pill next to the

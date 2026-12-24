@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, type Dispatch, type SetStateAction, useRef, useState } from 'react';
 
-import { ChatInterface, useSessionStore } from '@/modules/chat';
+import { ChatInterface, useSessionStore, useGlobalMessageStore } from '@/modules/chat';
 import { FileTree } from '@/modules/file-tree';
 import { GitPanel } from '@/modules/git-panel';
 import { PluginTabContent } from '@/modules/plugins';
@@ -60,7 +60,9 @@ function WorkspaceMain({
 }: WorkspaceMainProps) {
   // Keep transcript history above the keyed chat so project/new-chat resets
   // clear composer state without discarding previously visited sessions.
-  const historyStore = useSessionStore();
+  const fallbackHistoryStore = useSessionStore();
+  const globalHistoryStore = useGlobalMessageStore();
+  const historyStore = globalHistoryStore ?? fallbackHistoryStore;
   const preferences = useUiPreferences();
   const { showRawParameters, showThinking, sendByCtrlEnter, codexEnterQueues } = preferences;
 

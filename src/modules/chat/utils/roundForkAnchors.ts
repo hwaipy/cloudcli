@@ -31,12 +31,15 @@ export function withRoundForkAnchors(messages: ChatMessage[], provider: string, 
     }
   }
   if (!running) finish();
+  const userTurns = [...new Set(messages.filter(message => message.type === 'user' && message.transcriptAnchorId).map(message => message.transcriptAnchorId))];
+  const revertibleTurns = new Set(userTurns.slice(0, -1));
   return messages.map(message => {
     const anchor = anchors.get(message);
     if (!anchor) return message;
+    const revertAnchorId = provider === 'codex' && revertibleTurns.has(anchor) ? anchor : undefined;
     const cached = forkProjectionCache.get(message);
-    if (cached?.forkAnchorId === anchor) return cached;
-    const projected = { ...message, forkAnchorId: anchor };
+    if (cached?.forkAnchorId === anchor && cached?.revertAnchorId === revertAnchorId) return cached;
+    const projected = { ...message, forkAnchorId: anchor, revertAnchorId };
     forkProjectionCache.set(message, projected);
     return projected;
   });

@@ -69,3 +69,17 @@ test('applying during a repeated background check leaves consistent metadata and
   const restarted = new WebUpdates({ directory, baseUrl: 'https://example.com/cloudcli/', fetch });
   await restarted.initialize(); assert.equal(restarted.active.id, current.manifest.id); assert.equal(restarted.pending, null);
 }));
+test('forced resource refresh redownloads the same version without removing active resources', async () => fixture(async directory => {
+  const current = release('one'); const fetched = [];
+  const updater = new WebUpdates({directory,baseUrl:'https://example.com/cloudcli/',fetch:async (url,options) => {
+    const file = new URL(url).pathname.replace('/cloudcli/',''); fetched.push({file,cache:options.cache});
+    return new Response(file === 'desktop-assets.json' ? JSON.stringify(current.manifest) : current.bodies[file]);
+  }});
+  await updater.initialize(); fetched.length = 0;
+  await updater.check(); assert.deepEqual(fetched.map(item=>item.file),['desktop-assets.json']);
+  fetched.length = 0; await updater.check(true);
+  assert.equal(fetched.length,current.manifest.assets.length+1);
+  assert.ok(fetched.filter(item=>item.file !== 'desktop-assets.json').every(item=>item.cache === 'reload'));
+  assert.equal(updater.active.id,current.manifest.id); assert.equal(updater.pending.id,current.manifest.id);
+  await updater.apply(); assert.equal(updater.pending,null);
+}));

@@ -134,7 +134,8 @@
     "browser": "דפדפן",
     "notifications": "התראות",
     "plugins": "תוספים",
-    "about": "אודות"
+    "about": "אודות",
+    "performance": "Performance"
   },
   "notifications": {
     "title": "התראות",

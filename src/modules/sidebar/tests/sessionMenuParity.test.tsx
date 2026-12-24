@@ -48,7 +48,7 @@ for (const filing of ['project', 'stashed', 'archived'] as const) {
       fireEvent.keyDown(window, { key: 'Escape' });
       fireEvent.click(screen.getByRole('button', { name: 'Session options for Fixture session' }));
       await waitFor(() => expect(snapshot()).toEqual(contextual));
-      expect(contextual.filter(item => item.label?.startsWith('移至'))).toHaveLength(2);
+      expect(contextual.filter(item => ['激活会话', '挂起会话', '归档会话'].includes(item.label ?? ''))).toHaveLength(2);
     });
   }
 }

@@ -360,3 +360,64 @@ test('an idle session still replays a Codex question and accepts its answer with
     assert.equal(decisions.length, 1);
   });
 });
+
+test('concurrent and late Steer retries reuse the accepted receipt without calling the provider twice', async () => {
+  await withIsolatedDatabase(async () => {
+    const tab = createFakeSocket();
+    let release!: (value: boolean) => void;
+    let calls = 0;
+    const runtime = { steer: () => { calls++; return new Promise<boolean>(resolve => { release = resolve; }); }, hasBackgroundWork: () => false, getPendingApprovalsForSession: () => [] } as never;
+    handleChatConnection(tab as never, { user: { id: 1 } } as never, { runtime });
+    chatRunRegistry.startRun({ appSessionId: SESSION_ID, provider: 'codex', providerSessionId: null, connection: tab as never, userId: 1 });
+    const frame = JSON.stringify({ type: 'chat.steer', sessionId: SESSION_ID, clientMessageId: 'retry-steer', content: 'once only' });
+    tab.emit('message', frame); tab.emit('message', frame);
+    await settle(); assert.equal(calls, 1);
+    release(true); await settle();
+    chatRunRegistry.clearAll();
+    tab.emit('message', frame); await settle();
+    assert.equal(calls, 1);
+    assert.equal(tab.frames.filter(row => row.kind === 'text' && row.role === 'user').length, 1);
+    assert.equal(tab.frames.filter(row => row.kind === 'chat_steer_accepted').length, 3);
+  });
+});
+
+test('an unknown Steer result is never automatically re-executed or restored to the executable queue', async () => {
+  await withIsolatedDatabase(async () => {
+    const item = sessionDraftsDb.appendQueuedMessage(1, SESSION_ID, { id: 'unknown-queue', content: 'once only', attachments: [] });
+    const tab = createFakeSocket(); let calls = 0;
+    const runtime = { steer: async () => { calls++; throw new Error('RPC connection lost'); }, hasBackgroundWork: () => false, getPendingApprovalsForSession: () => [] } as never;
+    handleChatConnection(tab as never, { user: { id: 1 } } as never, { runtime });
+    chatRunRegistry.startRun({ appSessionId: SESSION_ID, provider: 'codex', providerSessionId: null, connection: tab as never, userId: 1 });
+    const frame = JSON.stringify({ type: 'chat.steer', sessionId: SESSION_ID, clientMessageId: 'unknown-steer', queuedMessageId: item.queuedMessage.id });
+    tab.emit('message', frame); await settle(); tab.emit('message', frame); await settle();
+    assert.equal(calls, 1);
+    assert.ok(tab.frames.some(row => row.code === 'STEER_RESULT_UNKNOWN'));
+    assert.ok(!sessionDraftsDb.getDrafts(1).some(row => JSON.stringify(row.queuedMessage).includes('once only')));
+  });
+});
+
+test('retrying an already consumed Queue ID cannot resurrect it after a lost HTTP response', async () => {
+  await withIsolatedDatabase(async () => {
+    sessionDraftsDb.appendQueuedMessage(1, SESSION_ID, { id: 'queue-receipt', content: 'once', attachments: [] });
+    assert.ok(sessionDraftsDb.takeQueuedMessage(1, SESSION_ID, 'queue-receipt'));
+    const result = sessionDraftsDb.appendQueuedMessage(1, SESSION_ID, { id: 'queue-receipt', content: 'once', attachments: [] });
+    assert.equal(result.appended, false);
+    assert.equal(result.queuedMessages.length, 0);
+  });
+});
+
+test('leaving an open view detaches its writer without stopping the run and can subscribe again',async()=>{
+  await withIsolatedDatabase(async()=>{
+    const run=chatRunRegistry.startRun({appSessionId:SESSION_ID,provider:'claude',providerSessionId:'native-1',connection:null,userId:1})!;
+    const tab=createFakeSocket();
+    handleChatConnection(tab as never,{user:{id:1}} as never,{runtime:{hasBackgroundWork:()=>true,getPendingApprovalsForSession:()=>[]} as never});
+    tab.emit('message',JSON.stringify({type:'chat.subscribe',sessions:[{sessionId:SESSION_ID}]}));await settle();
+    tab.emit('message',JSON.stringify({type:'chat.unsubscribe',sessions:[{sessionId:SESSION_ID}]}));await settle();
+    tab.frames.length=0;
+    run.writer.send({kind:'text',role:'assistant',content:'hidden stream',sessionId:'native-1',provider:'claude'} as never);
+    assert.equal(tab.frames.length,0);assert.equal(chatRunRegistry.getRun(SESSION_ID),run);
+    tab.emit('message',JSON.stringify({type:'chat.subscribe',sessions:[{sessionId:SESSION_ID}]}));await settle();
+    assert.ok(tab.frames.some(frame=>frame.content==='hidden stream'),'reopening recovers buffered stream');
+    tab.emit('close');
+  });
+});

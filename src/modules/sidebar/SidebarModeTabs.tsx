@@ -37,7 +37,7 @@ export default function SidebarModeTabs({
   t,
 }: SidebarModeTabsProps) {
   const tabs: ModeTab[] = [
-    { mode: 'projects', label: 'Activate', icon: Folder, showLabel: true },
+    { mode: 'projects', label: 'Active', icon: Folder, showLabel: true },
     { mode: 'stashed', label: 'Stashed', icon: Package, showLabel: true },
     { mode: 'archived', label: 'Archived', icon: Archive, showLabel: true },
   ];

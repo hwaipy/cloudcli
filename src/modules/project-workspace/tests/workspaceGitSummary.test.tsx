@@ -5,7 +5,7 @@ import { useWorkspaceGitSummary } from '@/modules/project-workspace/hooks/useWor
 
 const mocks = vi.hoisted(() => ({ status: vi.fn(), remote: vi.fn() }));
 vi.mock('@/shared/api', () => ({ api: { git: { status: mocks.status, remoteStatus: mocks.remote } } }));
-afterEach(() => { vi.clearAllMocks(); });
+afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); });
 const response = (data: unknown) => ({ ok: true, json: async () => data });
 
 test('non-git projects hide the tab without requesting remote state', async () => {
@@ -45,4 +45,23 @@ test('disabled workspace does not query host git', () => {
   const { result } = renderHook(() => useWorkspaceGitSummary('isolated', false, 'chat'));
   expect(result.current).toBe(null);
   expect(mocks.status).not.toHaveBeenCalled();
+});
+
+
+test('waits for slow isolated repository preparation and publishes Git before remote metadata', async () => {
+  vi.useFakeTimers();
+  let signal: AbortSignal | undefined;
+  mocks.status.mockImplementation((_id: string, options: { signal: AbortSignal }) => {
+    signal = options.signal;
+    return new Promise(resolve => setTimeout(() => resolve(response({ modified: ['file'] })), 34000));
+  });
+  mocks.remote.mockImplementation(() => new Promise(() => {}));
+  const { result, unmount } = renderHook(() => useWorkspaceGitSummary('slow-isolated', true, 'chat'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(34000); });
+  expect(signal?.aborted).toBe(false);
+  expect(result.current).toEqual({ isRepository: true, changedFiles: 1, ahead: 0 });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+  expect(signal?.aborted).toBe(true);
+  expect(result.current?.isRepository).toBe(true);
+  unmount();
 });

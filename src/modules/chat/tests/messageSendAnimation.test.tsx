@@ -109,7 +109,7 @@ test('measures the destination after the existing delayed auto-scroll has settle
   act(() => vi.advanceTimersByTime(100));
   vi.mocked(Element.prototype.getBoundingClientRect).mockReturnValue(new DOMRect(120, 150, 220, 90));
   act(() => vi.advanceTimersByTime(60));
-  expect(animate.mock.calls[0][0][1].transform).toBe('translate(120px, 150px)');
+  expect(animate.mock.calls[0][0][1]).toEqual({ transform: 'translate(120px, 150px)', width: '220px', height: '90px', opacity: 1 });
 });
 
 test('fallback timeout always restores the row even if the browser never fires animation finish', () => {

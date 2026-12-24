@@ -14,6 +14,7 @@
 import { Codex } from '@openai/codex-sdk';
 import type { ModelReasoningEffort, Thread, ThreadOptions } from '@openai/codex-sdk';
 
+import { AppError } from '@/shared/utils.js';
 import { resolveIsolatedProject } from '@/modules/project-isolation/index.js';
 import {
   appendFilesInputTag,
@@ -200,11 +201,13 @@ function transformCodexEvent(event: AnyRecord): AnyRecord {
 
 /**
  * Map permission mode to Codex SDK options
- * @param {string} permissionMode - 'default', 'acceptEdits', or 'bypassPermissions'
+ * @param {string} permissionMode - 'default', 'acceptEdits', 'bypassPermissions', or read-only 'plan'
  * @returns {object} - { sandboxMode, approvalPolicy }
  */
 function mapPermissionModeToCodexOptions(permissionMode: string): Pick<ThreadOptions, 'sandboxMode' | 'approvalPolicy'> {
   switch (permissionMode) {
+    case 'plan':
+      return { sandboxMode: 'read-only', approvalPolicy: 'never' };
     case 'acceptEdits':
       return {
         sandboxMode: 'workspace-write',
@@ -494,6 +497,12 @@ function abortCodexSession(sessionId: string) {
   return true;
 }
 
+function requireGoalTransport(sessionId: string) {
+  if (!resolveIsolatedProject({ sessionId }) && process.env.CLOUDCLI_CODEX_TRANSPORT !== 'app-server') {
+    throw new AppError('原生 Goal 需要 Codex App Server 通信方式。', { code: 'GOAL_UNSUPPORTED', statusCode: 409 });
+  }
+}
+
 /** Used by the providers module's CodexProvider to run and abort SDK turns. */
 export const codexRuntime = {
   // Default remains the existing SDK/exec path until explicitly opted in.
@@ -509,6 +518,14 @@ export const codexRuntime = {
     : Promise.resolve(false),
   shutdown: () => codexAppServerRuntime.shutdownAll(),
   permissions: codexAppServerRuntime.permissions,
+  goals: {
+    // Passive metadata must reach the same singleton that owns running Goals.
+    peek: (sessionId: string) => codexAppServerRuntime.goals.peek(sessionId),
+    read: (sessionId: string, options: AnyRecord, context: ProviderRuntimeContext) => { requireGoalTransport(sessionId); return codexAppServerRuntime.goals.read(sessionId, options, context); },
+    control: (sessionId: string, action: 'pause' | 'clear', options: AnyRecord, context: ProviderRuntimeContext) => { requireGoalTransport(sessionId); return codexAppServerRuntime.goals.control(sessionId, action, options, context); },
+    update: (sessionId: string, objective: string, expectedObjective: string, options: AnyRecord, context: ProviderRuntimeContext) => { requireGoalTransport(sessionId); return codexAppServerRuntime.goals.update(sessionId, objective, expectedObjective, options, context); },
+    pauseIfActive: (sessionId: string) => codexAppServerRuntime.goals.pauseIfActive(sessionId),
+  },
 };
 
 /**

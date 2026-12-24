@@ -59,7 +59,7 @@ export function ComposerMenuItem({
 }: {
   label: ReactNode;
   description?: ReactNode;
-  icon?: ReactNode;
+  icon: ReactNode;
   isSelected: boolean;
   onSelect: () => void;
   role?: 'menuitemradio' | 'menuitem';
@@ -73,13 +73,13 @@ export function ComposerMenuItem({
       aria-checked={role === 'menuitemradio' ? isSelected : undefined}
       onClick={onSelect}
       className={cn(
-        'flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors',
+        'flex w-full items-start gap-3 rounded-lg px-3 py-2 text-left text-sm transition-colors',
         'hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
         isSelected ? 'text-foreground' : 'text-foreground/90',
         className,
       )}
     >
-      {icon && <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">{icon}</span>}
+      {icon && <span aria-hidden="true" className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">{icon}</span>}
       <span className="min-w-0 flex-1">
         <span className="block truncate leading-5">{label}</span>
         {description && (

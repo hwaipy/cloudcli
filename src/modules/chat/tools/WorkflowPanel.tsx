@@ -14,7 +14,7 @@ import type {
   WorkflowInfo,
 } from '@/shared/types';
 import { api, readApiJson } from '@/shared/api';
-import { cn } from '@/shared/utils';
+import { cn, formatDuration } from '@/shared/utils';
 import { MarkdownContent } from '@/modules/chat/tools/ContentRenderers/MarkdownContent';
 import { SubagentTimeline } from '@/modules/chat/tools/SubagentTimeline';
 import { ToolErrorDisplay } from '@/modules/chat/tools/ToolErrorDisplay';
@@ -23,7 +23,6 @@ import { useTranscriptSessionId } from '@/modules/chat/context/TranscriptSession
 import {
   describeWorkflowAgent,
   findCurrentWorkflowAgent,
-  formatTaskDuration,
   resolveBackgroundTaskStatus,
 } from '@/modules/chat/utils/backgroundTasks';
 import { parseWorkflowMeta } from '@/modules/chat/utils/workflowScriptMeta';
@@ -525,7 +524,7 @@ export const WorkflowPanel = memo(({ toolInput, toolResult, workflow, taskStatus
             <div className="text-[11px] text-muted-foreground/70">
               {t('workflow.usage', '{{toolUses}} tool uses · {{elapsed}}', {
                 toolUses: taskStatus.usage.toolUses,
-                elapsed: formatTaskDuration(taskStatus.usage.durationMs),
+                elapsed: formatDuration(taskStatus.usage.durationMs),
               })}
               {status === 'running' && currentAgentLabel && ` · ${t('workflow.currentAgent', 'current: {{label}}', { label: currentAgentLabel })}`}
             </div>

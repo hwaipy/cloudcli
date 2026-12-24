@@ -160,6 +160,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- normally. Informational only: a fork is a fully independent provider
     -- session, and deleting the source does not affect it.
     forked_from_session_id TEXT,
+    side_chat_parent_id TEXT,
+    side_chat_closed_at TEXT,
     isArchived BOOLEAN DEFAULT 0,
     isStashed BOOLEAN NOT NULL DEFAULT 0,
     sidebar_state_explicit BOOLEAN NOT NULL DEFAULT 0,

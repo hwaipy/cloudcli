@@ -109,3 +109,55 @@ test('turn navigation anchors belong to user messages and disappear while histor
  view.rerender(fixture(true,true,{chatMessages:rows,visibleMessages:rows}));
  expect(view.queryByRole('slider')).toBeNull();expect(view.getByRole('progressbar')).toBeTruthy();
 });
+
+test('running sessions show available rows while history downloads, then append live content without remounting existing rows', () => {
+  const activity = { statusText: 'Thinking', startedAt: Date.now(), canInterrupt: true };
+  const extra = { activity, sessionHistoryStatus: 'loading' as const };
+  const view = render(fixture(true, true, extra));
+  expect(view.queryByRole('progressbar')).toBeNull();
+  expect(view.getAllByTestId('message')).toHaveLength(180);
+  const existing = view.getAllByTestId('message')[0];
+  const updated = [...messages, { type: 'assistant', content: 'new streaming content', timestamp: '2026-12-05T01:00:00Z' }];
+  view.rerender(fixture(true, true, { ...extra, chatMessages: updated, visibleMessages: updated }));
+  expect(view.getByText('new streaming content')).toBeTruthy();
+  expect(view.getAllByTestId('message')[0]).toBe(existing);
+  // A completion event can arrive before HTTP finishes; keep the replay visible.
+  view.rerender(fixture(true, true, { sessionHistoryStatus: 'streaming', chatMessages: updated, visibleMessages: updated }));
+  expect(view.queryByRole('progressbar')).toBeNull();
+  expect(view.getAllByTestId('message')[0]).toBe(existing);
+  view.rerender(fixture(true, false, { chatMessages: updated, visibleMessages: updated }));
+  expect(view.getAllByTestId('message')).toHaveLength(181);
+  expect(view.getAllByTestId('message')[0]).toBe(existing);
+});
+
+test('a running session without available content still shows the loading indicator', () => {
+  const view = render(fixture(true, true, { activity: { statusText: 'Thinking', startedAt: Date.now(), canInterrupt: true }, chatMessages: [], visibleMessages: [] }));
+  expect(view.getByRole('progressbar')).toBeTruthy();
+  expect(view.queryAllByTestId('message')).toHaveLength(0);
+});
+
+
+test('completed cached session keeps rows visible without a synchronization banner while history is reconciled', () => {
+  const view = render(fixture(true, false, { historyProgress: { stage: 'reading' } }));
+  expect(view.queryByText('正在同步最新回复…')).toBeNull();
+  const existing = view.getAllByTestId('message')[0];
+  view.rerender(fixture(true, false, { historyProgress: { stage: 'downloading', completed: 1, total: 100 } }));
+  expect(view.queryByText('正在同步最新回复…')).toBeNull();
+  expect(view.getAllByTestId('message')[0]).toBe(existing);
+  view.rerender(fixture(true, false, { historyProgress: { stage: 'ready' } }));
+  expect(view.queryByText('正在同步最新回复…')).toBeNull();
+  expect(view.getAllByTestId('message')[0]).toBe(existing);
+});
+
+
+test('a cold multi-thousand-row outline keeps every round addressable without mounting all Markdown',()=>{
+  const large=Array.from({length:6000},(_,i)=>({type:'assistant',content:`large reply ${i}`,timestamp:new Date(1700000000000+i*1000).toISOString()}));
+  // Keep first-commit intersection state unchanged to inspect the bounded tail.
+  observer.observe.mockImplementation(()=>()=>{});
+  const view=render(fixture(true,false,{chatMessages:large,visibleMessages:large,visibleMessageCount:6000}));
+  expect(view.container.querySelectorAll('[data-message-timestamp]')).toHaveLength(6000);
+  expect(view.getAllByTestId('message').length).toBeLessThanOrEqual(30);
+  expect(view.container.querySelector('[data-message-timestamp]')?.getAttribute('style')).toContain('height: 100px');
+  expect(observer.observe).toHaveBeenCalled();
+  observer.observe.mockImplementation((_node,callback)=>{callback(false);return()=>{};});
+});

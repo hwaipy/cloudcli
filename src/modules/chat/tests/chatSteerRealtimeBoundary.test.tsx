@@ -60,6 +60,10 @@ test('an old complete cannot end a newer run, while an unowned busy refusal stay
   act(() => listener?.({ kind: 'complete', sessionId: 's', runId: 'old', runStartedAt: 10, seq: 9 }));
   assert.equal(background.mock.calls.length, 0);
   assert.equal(processing.mock.calls.length, 1);
+  act(() => listener?.({ kind: 'text', sessionId: 's', role: 'assistant', content: 'live', runId: 'next', runStartedAt: 30, seq: 11 }));
+  assert.equal(processing.mock.calls.length, 2, 'live content repairs a missing initial processing status');
+  act(() => listener?.({ kind: 'text', sessionId: 's', role: 'assistant', content: 'more', runId: 'next', runStartedAt: 30, seq: 12 }));
+  assert.equal(processing.mock.calls.length, 2, 'subsequent frames do not repeatedly reset activity');
   act(() => listener?.({ kind: 'protocol_error', sessionId: 's', code: 'RUN_IN_PROGRESS', clientMessageId: 'unowned', error: 'explicit refusal' }));
   assert.equal(errors.at(-1)?.content, 'explicit refusal');
 });
@@ -69,4 +73,38 @@ test('a retained inactive view does not subscribe to workspace realtime events',
  const options={isActive:false,enabled:false,subscribe,provider:'codex' as const,selectedSession:{id:'retained'} as ProjectSession,currentSessionId:'retained',setTokenBudget:()=>{},pendingPermissionRequests:[],setPendingPermissionRequests:()=>{},streamTimerRef:{current:null},accumulatedStreamRef:{current:''},lastSeqRef:{current:new Map()},statusCheckSentAtRef:{current:new Map()},requestLatestMessages:async()=>{},sessionStore:{} as SessionStore};
  const view=renderHook(({enabled})=>useChatRealtimeHandlers({...options,enabled}),{initialProps:{enabled:false}});
  assert.equal(subscribe.mock.calls.length,0);view.rerender({enabled:true});assert.equal(subscribe.mock.calls.length,1);
+});
+
+test('main and side chat isolate interleaved stream buffers on the same connection', () => {
+  const listeners = new Set<(event: ServerEvent) => void>();
+  const mainStreams: string[] = []; const sideStreams: string[] = [];
+  const mount = (id: string, onlySessionId: string | undefined, excludedSessionId: string | undefined, streams: string[]) => renderHook(() => useChatRealtimeHandlers({
+    isActive: true, onlySessionId, excludedSessionId, subscribe: callback => { listeners.add(callback); return () => { listeners.delete(callback); }; }, provider: 'codex',
+    selectedSession: { id }, currentSessionId: id, setTokenBudget: () => {}, pendingPermissionRequests: [], setPendingPermissionRequests: () => {},
+    streamTimerRef: { current: null }, accumulatedStreamRef: { current: '' }, lastSeqRef: { current: new Map() }, statusCheckSentAtRef: { current: new Map() },
+    requestLatestMessages: async () => {}, sessionStore: { appendRealtime: () => {}, getMessages: () => [], updateStreaming: (_id: string, text: string) => streams.push(text), finalizeStreaming: () => {} } as unknown as SessionStore,
+  }));
+  mount('main', undefined, 'side', mainStreams); mount('side', 'side', undefined, sideStreams);
+  const emit = (sessionId: string, kind: string, content = '') => act(() => { for (const listener of listeners) listener({ sessionId, kind, content } as ServerEvent); });
+  emit('main', 'stream_delta', 'MAIN-'); emit('side', 'stream_delta', 'SIDE-');
+  emit('main', 'stream_delta', 'ANSWER'); emit('side', 'stream_delta', 'ANSWER');
+  emit('side', 'stream_end'); emit('main', 'stream_end');
+  assert.deepEqual(mainStreams, ['MAIN-ANSWER']); assert.deepEqual(sideStreams, ['SIDE-ANSWER']);
+});
+
+test('global history views leave prose and stream writes to the app coordinator', () => {
+  let listener: ((event: ServerEvent) => void) | null = null;
+  const appendRealtime = vi.fn(); const updateStreaming = vi.fn();
+  renderHook(() => useChatRealtimeHandlers({
+    globalStreaming: true, isActive: true, subscribe: callback => { listener = callback; return () => {}; }, provider: 'codex',
+    selectedSession: { id: 'global' }, currentSessionId: 'global', setTokenBudget: () => {}, pendingPermissionRequests: [], setPendingPermissionRequests: () => {},
+    streamTimerRef: { current: null }, accumulatedStreamRef: { current: '' }, lastSeqRef: { current: new Map() }, statusCheckSentAtRef: { current: new Map() },
+    requestLatestMessages: async () => {}, sessionStore: { appendRealtime, updateStreaming, getMessages: () => [] } as unknown as SessionStore,
+  }));
+  act(() => {
+    listener?.({ kind: 'text', sessionId: 'global', id: 'reply', role: 'assistant', content: 'hello' });
+    listener?.({ kind: 'stream_delta', sessionId: 'global', content: 'partial' });
+  });
+  assert.equal(appendRealtime.mock.calls.length, 0);
+  assert.equal(updateStreaming.mock.calls.length, 0);
 });

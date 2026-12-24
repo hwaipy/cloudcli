@@ -1,13 +1,14 @@
-import { ChevronRightIcon, GitBranchIcon, PencilIcon } from 'lucide-react';
+import { MessagesSquare, Quote, Copy, Pencil, Undo2, GitBranch, ListCollapse, ChevronRightIcon, GitBranchIcon, PencilIcon, Undo2Icon } from 'lucide-react';
 import { memo, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { MessageDeliveryStatus } from '@/modules/chat/transcript/MessageDeliveryStatus';
 import { AsyncQuestions } from '@/modules/chat/transcript/AsyncQuestions';
 import { LazyHistoryToolGroup, LiveHistoryToolGroup } from '@/modules/chat/transcript/LazyHistoryToolGroup';
 import ToolGroupContainer from '@/modules/chat/transcript/ToolGroupContainer';
 import { groupConsecutiveTools, isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
 import { PROVIDER_LABELS } from '@/shared/constants';
-import { copyTextToClipboard, formatDateTime24 } from '@/shared/utils';
+import { copyTextToClipboard, formatDateTime24, formatDuration, readChatSelectionText } from '@/shared/utils';
 import { useOptionalAuth } from '@/modules/auth';
 import { useMessageSendAnimation } from '@/modules/chat/context/MessageSendAnimationContext';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
@@ -22,7 +23,6 @@ import MessageModelLabel from '@/modules/chat/transcript/MessageModelLabel';
 import MessageSpeakControl from '@/modules/chat/transcript/MessageSpeakControl';
 import { Reasoning, ReasoningContent, ReasoningTrigger } from '@/modules/chat/transcript/Reasoning';
 import StreamingMarkdown from '@/modules/chat/transcript/StreamingMarkdown';
-import { formatTaskDuration } from '@/modules/chat/utils/backgroundTasks';
 import { formatUsageLimitText, stripProposedPlanEnvelope } from '@/modules/chat/utils/chatFormatting';
 import type { ChatMessage, DiffLine, LLMProvider, Project } from '@/shared/types';
 import { AccountAvatar, useAppContextMenu } from '@/shared/ui';
@@ -48,6 +48,12 @@ type MessageComponentProps = {
    * Absent when the provider cannot copy a transcript prefix.
    */
   onForkFromMessage?: (message: ChatMessage) => void;
+  /** Turns the current text selection into an attachment for the composer. */
+  onQuoteSelection?: (text: string) => void;
+  /** Opens an independent side conversation with selected context. */
+  onSideChatSelection?: (text: string) => void;
+  /** Deletes later Codex turns without changing files. */
+  onRevertFromMessage?: (message: ChatMessage) => void;
 };
 
 function getUpdateToolKey(message: ChatMessage): string {
@@ -60,7 +66,7 @@ const COPY_HIDDEN_TOOL_NAMES = new Set(['Bash', 'Edit', 'Write', 'ApplyPatch']);
  * Rendered by chat's ChatMessagesPane and ToolGroupContainer to draw one
  * transcript entry — user turn, assistant turn, or a tool call and its result.
  */
-const MessageComponent = memo(({ expandToolDetails, message, prevMessage, createDiff, onFileOpen, showRawParameters, showThinking, selectedProject, provider, onEditMessage, onForkFromMessage }: MessageComponentProps) => {
+const MessageComponent = memo(({ expandToolDetails, message, prevMessage, createDiff, onFileOpen, showRawParameters, showThinking, selectedProject, provider, onEditMessage, onForkFromMessage, onRevertFromMessage, onQuoteSelection, onSideChatSelection }: MessageComponentProps) => {
   const openContextMenu = useAppContextMenu();
   const { t } = useTranslation('chat');
   const account = useOptionalAuth()?.user;
@@ -74,6 +80,10 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
       (prevMessage.type === 'error'));
   const messageRef = useRef<HTMLDivElement | null>(null);
   const userCopyContent = String(message.content || '');
+  // Compact the gateway's legacy Goal preamble without rewriting stored text or copy/edit payloads.
+  const userDisplayContent = provider === 'codex' && message.type === 'user'
+    ? userCopyContent.replace(/^启动 Codex 原生 Goal：[ \t]*\r?\n/, '/goal ')
+    : userCopyContent;
   const formattedMessageContent = useMemo(
     () => {
       const content = formatUsageLimitText(String(message.content || ''));
@@ -127,12 +137,18 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
   return (
     <div
       ref={messageRef}
-      onContextMenu={isExporting ? undefined : (event) => openContextMenu(event, [
-        { key: 'copy-message', label: message.isToolUse ? '复制工具内容' : '复制消息', onSelect: async () => { if (!await copyTextToClipboard(message.type === 'user' ? userCopyContent : assistantCopyContent)) throw new Error('复制失败'); } },
-        ...(message.type === 'user' && onEditMessage && message.transcriptAnchorId ? [{ key: 'edit', label: '编辑并重新发送…', onSelect: () => onEditMessage(message) }] : []),
-        ...(shouldShowAssistantCopyControl && onForkFromMessage && message.forkAnchorId ? [{ key: 'fork', label: '分叉至本轮结束…', onSelect: () => onForkFromMessage(message) }] : []),
-        ...(message.codexUpdates ? [{ key: 'updates', label: showCodexWork ? '收起更新内容' : '展开更新内容', onSelect: () => setIsCodexWorkExpanded(!showCodexWork) }] : []),
-      ])}
+      onContextMenu={isExporting ? undefined : (event) => {
+        const selectedText = readChatSelectionText();
+        openContextMenu(event, [
+        ...(onSideChatSelection && selectedText.trim() ? [{ icon: MessagesSquare, key: 'side-chat-selection', label: '添加到侧聊', onSelect: () => onSideChatSelection(selectedText) }] : []),
+        ...(onQuoteSelection && selectedText.trim() ? [{ icon: Quote, key: 'quote-selection', label: '添加到问题', onSelect: () => onQuoteSelection(selectedText) }] : []),
+        { icon: Copy, key: 'copy-message', label: message.isToolUse ? '复制工具内容' : '复制消息', onSelect: async () => { if (!await copyTextToClipboard(message.type === 'user' ? userCopyContent : assistantCopyContent)) throw new Error('复制失败'); } },
+        ...(message.type === 'user' && onEditMessage && message.transcriptAnchorId ? [{ icon: Pencil, key: 'edit', label: '编辑并重新发送…', onSelect: () => onEditMessage(message) }] : []),
+        ...(shouldShowAssistantCopyControl && onRevertFromMessage && message.revertAnchorId ? [{ icon: Undo2, key: 'revert', label: 'Revert 至本轮结束…', onSelect: () => onRevertFromMessage(message) }] : []),
+        ...(shouldShowAssistantCopyControl && onForkFromMessage && message.forkAnchorId ? [{ icon: GitBranch, key: 'fork', label: '分叉至本轮结束…', onSelect: () => onForkFromMessage(message) }] : []),
+        ...(message.codexUpdates ? [{ icon: ListCollapse, key: 'updates', label: showCodexWork ? '收起更新内容' : '展开更新内容', onSelect: () => setIsCodexWorkExpanded(!showCodexWork) }] : []),
+      ]);
+      }}
       data-message-timestamp={message.timestamp || undefined}
       className={`chat-message ${message.type} ${isGrouped ? 'grouped' : ''} ${message.type === 'user' ? 'flex justify-end px-3 sm:px-0' : 'px-3 sm:px-0'}`}
     >
@@ -146,7 +162,7 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
             className="flex w-full cursor-pointer items-center gap-2 border-b border-border/70 pb-2 text-left text-muted-foreground hover:text-foreground"
           >
             <span>{t('codex.workedFor', {
-              duration: message.codexWorkDurationMs === undefined ? '—' : formatTaskDuration(message.codexWorkDurationMs),
+              duration: message.codexWorkDurationMs === undefined ? '—' : formatDuration(message.codexWorkDurationMs),
               defaultValue: 'Worked for {{duration}}',
             })}</span>
             <ChevronRightIcon className={`h-4 w-4 transition-transform duration-300 motion-reduce:transition-none ${showCodexWork ? 'rotate-90' : ''}`} />
@@ -202,7 +218,7 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
             )}
             {userCopyContent.trim().length > 0 || (!message.images?.length && !message.files?.length) ? (
               <div className="group max-w-full rounded-2xl rounded-br-md border border-border/60 bg-muted/60 px-3 py-2 text-foreground shadow-sm dark:bg-gray-800/60 sm:px-4">
-                <LongUserMessage content={userCopyContent} />
+                <LongUserMessage content={userDisplayContent} />
                 <div className="mt-1 flex items-center justify-end gap-1 text-xs text-muted-foreground">
                   {onEditMessage && message.transcriptAnchorId && (
                     <button
@@ -218,12 +234,14 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
                   {shouldShowUserCopyControl && (
                     <MessageCopyControl content={userCopyContent} messageType="user" />
                   )}
+                  <MessageDeliveryStatus delivery={message.delivery} />
                   <span>{formattedTime}</span>
                 </div>
               </div>
             ) : (
               /* Attachment-only turn: no text bubble, but the timestamp still shows */
               <div className="flex items-center justify-end gap-1 text-xs text-muted-foreground">
+                <MessageDeliveryStatus delivery={message.delivery} />
                 <span>{formattedTime}</span>
               </div>
             )}
@@ -479,6 +497,11 @@ const MessageComponent = memo(({ expandToolDetails, message, prevMessage, create
                     className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
                     <GitBranchIcon className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {shouldShowAssistantCopyControl && onRevertFromMessage && message.revertAnchorId && (
+                  <button type="button" onClick={() => onRevertFromMessage(message)} title="Revert：保留本轮，删除后续对话，不恢复文件" aria-label="Revert 至本轮结束" className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
+                    <Undo2Icon className="h-3.5 w-3.5" />
                   </button>
                 )}
                 {/* Which model actually answered, as the provider recorded it

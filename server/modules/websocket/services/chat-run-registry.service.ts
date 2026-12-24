@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { recordMessageReplication, requestMessageReplication } from '@/modules/message-sync/index.js';
+import { AppError } from '@/shared/utils.js';
 import { sessionsDb } from '@/modules/database/index.js';
 import { ChatSessionWriter } from '@/modules/websocket/services/chat-session-writer.service.js';
 import { liveToolHistory } from '@/modules/websocket/services/live-tool-history.service.js';
@@ -62,6 +64,8 @@ const MAX_BUFFERED_EVENTS_PER_RUN = 5000;
  * path all consult it instead of asking each provider runtime individually.
  */
 const runs = new Map<string, ChatRun>();
+// History mutations and run admission share a synchronous gate; queued sends cannot race a revert.
+const historyMutations = new Set<string>();
 // Event cursors remain monotonic across queued runs for the lifetime of this backend.
 const sessionSequences = new Map<string, number>();
 const runCompletionListeners = new Set<(appSessionId: string) => void>();
@@ -118,7 +122,11 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
   }
 
   const projected=liveToolHistory.project(run.appSessionId,run.runId,message);
-  if(!projected)return null;
+  if(!projected) {
+    recordMessageReplication({...message,sessionId:run.appSessionId,runId:run.runId,runStartedAt:run.startedAt},null);
+    requestMessageReplication(run.appSessionId);
+    return null;
+  }
 
   run.lastSeq = (sessionSequences.get(run.appSessionId) ?? 0) + 1;
   sessionSequences.set(run.appSessionId, run.lastSeq);
@@ -143,6 +151,8 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
   // Keep only the newest compact snapshot for a tool. Moving it to the tail
   // preserves sequence ordering; replay never needs superseded stdout states.
   if(outbound.historyToolDetail){const previous=run.events.findIndex(event=>event.id===outbound.id);if(previous>=0)run.events.splice(previous,1);}
+  recordMessageReplication({...message,sessionId:run.appSessionId},outbound);
+  requestMessageReplication(run.appSessionId);
   run.events.push(outbound);
   if (run.events.length > MAX_BUFFERED_EVENTS_PER_RUN) {
     // A stale isolated history snapshot cannot restore this turn's input.
@@ -241,7 +251,7 @@ export const chatRunRegistry = {
     userId: string | number | null;
   }): ChatRun | null {
     const existing = runs.get(input.appSessionId);
-    if (existing && existing.status === 'running') {
+    if (historyMutations.has(input.appSessionId) || (existing && existing.status === 'running')) {
       return null;
     }
 
@@ -272,6 +282,22 @@ export const chatRunRegistry = {
 
     runs.set(input.appSessionId, run);
     return run;
+  },
+
+  /** Providers use this exclusive gate to mutate idle history without admitting another run. */
+  async mutateIdleHistory<T>(sessionId: string, mutation: () => Promise<T>, onCommitted?: () => void): Promise<T> {
+    if (historyMutations.has(sessionId) || runs.get(sessionId)?.status === 'running') {
+      throw new AppError('会话正在运行，请结束后再 Revert。', { code: 'RUN_IN_PROGRESS', statusCode: 409 });
+    }
+    historyMutations.add(sessionId);
+    try {
+      const result = await mutation();
+      const previous = runs.get(sessionId);
+      if (previous) liveToolHistory.release(sessionId, previous.runId);
+      runs.delete(sessionId); // Completed events must never replay deleted turns.
+      onCommitted?.(); // Notify only after replay is cleared, while new run admission is still locked.
+      return result;
+    } finally { historyMutations.delete(sessionId); }
   },
 
   getRun(appSessionId: string): ChatRun | undefined {
@@ -311,6 +337,10 @@ export const chatRunRegistry = {
    * closed. Replay stays per-connection because each client sends its own
    * `lastSeq` with `chat.subscribe`.
    */
+  detachConnection(appSessionId: string, connection: RealtimeClientConnection): void {
+    runs.get(appSessionId)?.writer.removeConnection(connection);
+  },
+
   attachConnection(appSessionId: string, connection: RealtimeClientConnection): boolean {
     const run = runs.get(appSessionId);
     if (!run) {

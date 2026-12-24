@@ -114,7 +114,8 @@
     "tasks": "タスク",
     "notifications": "通知",
     "plugins": "プラグイン",
-    "about": "概要"
+    "about": "概要",
+    "performance": "Performance"
   },
   "notifications": {
     "title": "通知",

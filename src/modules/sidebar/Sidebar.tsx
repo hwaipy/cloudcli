@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { mutateOptimistically, projectOptimisticResources, useOptimisticResources } from '@/shared/hooks/useOptimisticResources';
 import { SessionFilingContext } from '@/modules/sidebar/context/SessionFilingContext';
 import { api } from '@/shared/api';
-import type { SessionListState, LLMProvider, LoadingProgress, MCPServerStatus, Project, ProjectSession, SidebarProjectListProps } from '@/shared/types';
+import type { ArchivedSessionListItem, SessionListState, LLMProvider, LoadingProgress, MCPServerStatus, Project, ProjectSession, SidebarProjectListProps } from '@/shared/types';
 import { clearDesktopSessionNotifications } from '@/shared/utils';
 import { usePaletteOps } from '@/modules/command-palette';
 import { useSidebarController } from '@/modules/sidebar/hooks/useSidebarController';
@@ -101,11 +102,11 @@ function Sidebar({
     pendingDeletion,
     showVersionModal,
     filteredProjects,
-    archivedProjects,
-    archivedSessions,
-    stashedSessions,
-    stashedProjects,
-    stashedUnavailable,
+    archivedProjects: serverArchivedProjects,
+    archivedSessions: serverArchivedSessions,
+    stashedSessions: serverStashedSessions,
+    stashedProjects: serverStashedProjects,
+    collectionWarning,
     refreshSessionCollections,
     archivedSessionsCount,
     isArchivedSessionsLoading,
@@ -172,6 +173,26 @@ function Sidebar({
     sidebarVisible,
     keepProjectsExpanded: preferences.keepProjectsExpanded,
   });
+
+  const resourceChanges = useOptimisticResources();
+  const archivedProjects = useMemo(() => projectOptimisticResources(serverArchivedProjects, resourceChanges, 'archived').map(p => ({ ...p, isArchived: true })), [serverArchivedProjects, resourceChanges]);
+  const stashedProjects = useMemo(() => projectOptimisticResources(serverStashedProjects, resourceChanges, 'stashed').map(p => ({ ...p, isArchived: false })), [serverStashedProjects, resourceChanges]);
+  const projectSessions = useCallback((source: ArchivedSessionListItem[], state: SessionListState) => {
+    const rows = [...source];
+    for (const [key, update] of resourceChanges) {
+      if (!key.startsWith('session:') || update.state !== state || !update.session || !update.project || rows.some(s => s.sessionId === update.session!.id)) continue;
+      const p = update.project, session = update.session;
+      rows.push({ sessionId: session.id, sessionTitle: session.summary ?? '', provider: session.__provider ?? session.provider ?? 'codex', projectId: p.projectId, projectPath: p.fullPath ?? p.path, projectDisplayName: p.displayName, createdAt: null, updatedAt: null, lastActivity: null, isProjectArchived: state === 'archived', __hubBackendId: p.__hubBackendId, __hubBackendColor: p.__hubBackendColor });
+    }
+    return rows.flatMap(row => {
+      const update = resourceChanges.get(`session:${row.sessionId}`);
+      const parent = row.projectId ? resourceChanges.get(`project:${row.projectId}`) : undefined;
+      if (update?.hidden || parent?.hidden || (update?.state && update.state !== state) || (parent?.state && parent.state !== state)) return [];
+      return [{ ...row, sessionTitle: update?.title ?? row.sessionTitle, projectDisplayName: parent?.title ?? row.projectDisplayName }];
+    });
+  }, [resourceChanges]);
+  const archivedSessions = useMemo(() => projectSessions(serverArchivedSessions, 'archived'), [projectSessions, serverArchivedSessions]);
+  const stashedSessions = useMemo(() => projectSessions(serverStashedSessions, 'stashed'), [projectSessions, serverStashedSessions]);
 
   useEffect(() => {
     if (typeof document === 'undefined') {
@@ -251,21 +272,26 @@ function Sidebar({
 
   const moveSessions=useCallback(async(ids:string[],state:SessionListState)=>{
     const results=await Promise.allSettled(ids.map(async id=>{
-      const response=await api.setSessionListState(id,state);
-      if(response.ok && state==='archived')clearDesktopSessionNotifications([id]);
-      if(!response.ok)throw new Error(`会话状态调整失败（HTTP ${response.status}）。若后端尚未重启，请先重启对应后端。`);
+      const parent = [...projects, ...serverArchivedProjects, ...serverStashedProjects].find(p => p.sessions?.some(s => s.id === id));
+      await mutateOptimistically('session', id, { state, project: parent, session: parent?.sessions?.find(s => s.id === id) }, async () => {
+        const response=await api.setSessionListState(id,state);
+        if(!response.ok)throw new Error(`会话状态调整失败（HTTP ${response.status}）。`);
+        if(state==='archived')clearDesktopSessionNotifications([id]);
+      }, async () => { await Promise.all([Promise.resolve(onRefresh()),refreshSessionCollections()]); });
     }));
-    await Promise.all([Promise.resolve(onRefresh()),refreshSessionCollections()]);
     const failures=results.filter(result=>result.status==='rejected');
-    if(failures.length)alert(`${failures.length} 条会话未能移动。${(failures[0] as PromiseRejectedResult).reason?.message??''}`);
-  },[onRefresh,refreshSessionCollections]);
+    if(failures.length)alert(`${failures.length} 条会话未能移动，已恢复显示。${(failures[0] as PromiseRejectedResult).reason?.message??''}`);
+  },[onRefresh,refreshSessionCollections,projects,serverArchivedProjects,serverStashedProjects]);
   const moveProject = useCallback(async (id: string, state: SessionListState) => {
     try {
-      const response = await api.setProjectListState(id, state);
-      if (!response.ok) throw new Error(`移动项目失败（HTTP ${response.status}），请确认后端已更新并重启。`);
-      await Promise.all([Promise.resolve(onRefresh()), refreshSessionCollections()]);
+      const project = [...projects, ...serverArchivedProjects, ...serverStashedProjects].find(p => p.projectId === id);
+      await mutateOptimistically('project', id, { state, project }, async () => {
+        const response = await api.setProjectListState(id, state);
+        if (!response.ok) throw new Error(`移动项目失败（HTTP ${response.status}），已恢复显示。`);
+        if(state==='archived'&&project)clearDesktopSessionNotifications(project.sessions?.map(session=>session.id)??[],project.__hubBackendId);
+      }, async () => { await Promise.all([Promise.resolve(onRefresh()), refreshSessionCollections()]); });
     } catch (error) { alert(error instanceof Error ? error.message : '移动项目失败'); }
-  }, [onRefresh, refreshSessionCollections]);
+  }, [onRefresh, refreshSessionCollections,projects,serverArchivedProjects,serverStashedProjects]);
   const filing=useMemo(()=>({state:(searchMode==='stashed'?'stashed':searchMode==='archived'?'archived':'project') as SessionListState,move:moveSessions,moveProject,restoreProject:restoreArchivedProject}),[searchMode,moveSessions,moveProject,restoreArchivedProject]);
 
   return (
@@ -313,7 +339,7 @@ function Sidebar({
             archivedSessions={archivedSessions}
             stashedSessions={stashedSessions}
             stashedProjects={stashedProjects}
-            stashedUnavailable={stashedUnavailable}
+            collectionWarning={collectionWarning}
             archivedSessionsCount={archivedSessionsCount}
             isArchivedSessionsLoading={isArchivedSessionsLoading}
             recentConversations={recentConversations}

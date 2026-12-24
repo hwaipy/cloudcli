@@ -333,9 +333,13 @@ test('Hub sends project and session frames on independent backend connections', 
     assert.equal(sendMessage!({ type: 'chat.subscribe', sessions: [{ sessionId: 'hub-lab-session' }, { sessionId: 'hub-office-session' }] }), true);
     assert.deepEqual(JSON.parse(lab.send.mock.calls.at(-1)![0]).sessions, [{ sessionId: 'hub-lab-session' }]);
     assert.deepEqual(JSON.parse(office.send.mock.calls.at(-1)![0]).sessions, [{ sessionId: 'hub-office-session' }]);
+    act(() => { for (const ws of [office,lab]) ws.onmessage?.({data:JSON.stringify({kind:'chat_subscribed',supportsUnsubscribe:true})}); });
+    assert.equal(sendMessage!({ type: 'chat.unsubscribe', sessions: [{ sessionId: 'hub-lab-session' }, { sessionId: 'hub-office-session' }] }), true);
+    assert.equal(JSON.parse(lab.send.mock.calls.at(-1)![0]).type,'chat.unsubscribe');
+    assert.deepEqual(JSON.parse(lab.send.mock.calls.at(-1)![0]).sessions,[{sessionId:'hub-lab-session'}]);
     act(() => lab.serverDrops());
     assert.equal(sendMessage!({ type: 'chat.send', sessionId: 'hub-lab-session' }), false);
-    assert.equal(office.send.mock.calls.length, 2); // Never fall back to the wrong backend.
+    assert.equal(office.send.mock.calls.length, 3); // Never fall back to the wrong backend.
     view.unmount();
   } finally {
     delete (window as Window & { __CLOUDCLI_BACKEND_ID__?: string }).__CLOUDCLI_BACKEND_ID__;

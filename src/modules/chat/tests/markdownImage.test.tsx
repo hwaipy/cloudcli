@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 
-import { render, waitFor } from '@testing-library/react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 import { beforeEach, test, vi } from 'vitest';
 
+import { ContextMenuProvider } from '@/shared/ui';
 import { Markdown } from '@/modules/chat/transcript/Markdown';
 import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
 
@@ -36,9 +37,9 @@ beforeEach(() => {
 
 const renderInProject = (markdown: string, projectId: string | null = 'project-1') =>
   render(
-    <MarkdownWorkspaceContext.Provider value={{ projectId }}>
+    <ContextMenuProvider><MarkdownWorkspaceContext.Provider value={{ projectId }}>
       <Markdown>{markdown}</Markdown>
-    </MarkdownWorkspaceContext.Provider>,
+    </MarkdownWorkspaceContext.Provider></ContextMenuProvider>,
   );
 
 test('a workspace image path is fetched through the project files route and shown as a blob', async () => {
@@ -94,4 +95,39 @@ test('the image is revoked when the markdown unmounts', async () => {
   unmount();
 
   await waitFor(() => assert.equal(revokeObjectURL.mock.calls[0]?.[0], OBJECT_URL));
+});
+
+test('generated workspace images expose a direct original download with the source filename', async () => {
+  readFileBlob.mockResolvedValue({ ok: true, blob: async () => new Blob(['png']) });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  const view = renderInProject('![生成图片](output/ticket.png)');
+  const image = await view.findByRole('img');
+  assert.equal(view.queryByRole('button', { name: '下载图片' }), null);
+  fireEvent.contextMenu(image);
+  fireEvent.click(view.getByRole('menuitem', { name: '下载图片' }));
+  assert.equal(click.mock.calls.length, 1);
+  assert.equal((click.mock.instances[0] as unknown as HTMLAnchorElement).download, 'ticket.png');
+  assert.equal((click.mock.instances[0] as unknown as HTMLAnchorElement).getAttribute('href'), OBJECT_URL);
+  assert.equal(readFileBlob.mock.calls.length, 1, 'reuse the loaded original instead of downloading twice');
+  click.mockRestore();
+});
+
+ test('a generated image file link exposes download only through its image context menu', async () => {
+  readFileBlob.mockResolvedValue({ ok: true, blob: async () => new Blob(['png']) });
+  const view = renderInProject('[下载修改后的图片](image_edit/ticket.png)');
+  const image = await view.findByRole('img');
+  assert.equal(view.queryByRole('button', { name: '下载图片' }), null);
+  fireEvent.contextMenu(image);
+  assert.ok(view.getByRole('menuitem', { name: '下载图片' }));
+  assert.equal(readFileBlob.mock.calls[0][1], 'image_edit/ticket.png');
+});
+
+test('fullscreen preview has the same download menu and no standalone download button', async () => {
+  readFileBlob.mockResolvedValue({ ok: true, blob: async () => new Blob(['png']) });
+  const view = renderInProject('![生成图片](output/ticket.png)');
+  fireEvent.click(await view.findByRole('img'));
+  const dialog = view.getByRole('dialog');
+  assert.equal(view.queryByRole('button', { name: '下载图片' }), null);
+  fireEvent.contextMenu(dialog.querySelector('img')!);
+  assert.ok(view.getByRole('menuitem', { name: '下载图片' }));
 });

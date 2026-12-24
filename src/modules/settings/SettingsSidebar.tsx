@@ -1,4 +1,4 @@
-import { Bell, type Bot, GitBranch, Info, Key, ListChecks, Mic, MonitorPlay, Palette, Puzzle, Server, Shield, UserRound } from 'lucide-react';
+import { Activity, Archive, Bell, type Bot, GitBranch, Info, Key, ListChecks, Mic, MonitorPlay, Palette, Puzzle, Server, Shield, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn, IS_PLATFORM } from '@/shared/utils';
@@ -29,6 +29,8 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'account', labelKey: 'mainTabs.account', icon: UserRound },
   { id: 'admin', labelKey: 'mainTabs.admin', icon: Shield },
   { id: 'backends', labelKey: 'mainTabs.backends', icon: Server },
+  { id: 'backups', labelKey: '备份', icon: Archive },
+  { id: 'performance', labelKey: 'mainTabs.performance', icon: Activity },
   { id: 'about', labelKey: 'mainTabs.about', icon: Info },
 ];
 
@@ -37,7 +39,7 @@ export default function SettingsSidebar({ activeTab, onChange, isAdmin }: Settin
   const { t } = useTranslation('settings');
   const visibleItems = NAV_ITEMS.filter((item) => {
     if (IS_PLATFORM && item.id === 'account') return false;
-    return isAdmin || (item.id !== 'admin' && item.id !== 'browser');
+    return isAdmin || (item.id !== 'admin' && item.id !== 'browser' && item.id !== 'backups');
   });
 
   return (

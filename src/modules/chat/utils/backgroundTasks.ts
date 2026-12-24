@@ -95,12 +95,6 @@ export function collectRunningBackgroundTasks(messages: ChatMessage[]): Backgrou
   return tasks;
 }
 
-/** `1m 5s`, the way the CLI prints a task's elapsed time. */
-export function formatTaskDuration(durationMs: number): string {
-  const seconds = Math.round(durationMs / 1_000);
-  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
 /**
  * The agent a running workflow is on: the running one it spawned last, by
  * the SDK's start time. Undefined between agents and before the first.

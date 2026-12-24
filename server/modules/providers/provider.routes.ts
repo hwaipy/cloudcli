@@ -3,6 +3,7 @@ import { gzip } from 'node:zlib';
 
 import express, { type Request, type Response } from 'express';
 
+import { sessionsDb } from '@/modules/database/index.js';
 import { requireAccessibleSession, requireOwnedProjectPath, requireUserId, sessionOwnerScope } from '@/modules/access/index.js';
 import { providerAuthService } from '@/modules/providers/services/provider-auth.service.js';
 import { claudeSettingsPermissionsService } from '@/modules/providers/services/claude-settings-permissions.service.js';
@@ -922,6 +923,7 @@ router.get(
   asyncHandler(async (_req: Request, res: Response) => {
     res.json(createApiSuccessResponse({
       providers: providerCapabilitiesService.listAllProviderCapabilities(),
+      deliveryProtocolVersion: 1,
     }));
   }),
 );
@@ -962,7 +964,11 @@ router.post(
     const initialMessage = typeof body.initialMessage === 'string' ? body.initialMessage : '';
     const permissionMode = typeof body.permissionMode === 'string' ? body.permissionMode.trim() : undefined;
     const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
-    const result = sessionsService.createAppSession(provider, projectPath, initialMessage, permissionMode, model);
+    const parentId = typeof body.sideChatParentId === 'string' ? parseSessionId(body.sideChatParentId) : undefined;
+    if (parentId) requireAccessibleSession(requireUserId(req), parentId);
+    const clientId = typeof body.clientSessionId === 'string' ? body.clientSessionId : undefined;
+    if (clientId && sessionsDb.getSessionById(clientId)) requireAccessibleSession(requireUserId(req), clientId);
+    const result = sessionsService.createAppSession(provider, projectPath, initialMessage, permissionMode, model, parentId, clientId);
     res.status(201).json(createApiSuccessResponse(result));
   }),
 );
@@ -1054,6 +1060,27 @@ router.post(
   }),
 );
 
+router.get('/sessions/:sessionId/side-chat', asyncHandler(async (req: Request, res: Response) => {
+  res.json(createApiSuccessResponse(sessionsService.getSideChat(parseSessionId(req.params.sessionId))));
+}));
+router.post('/sessions/:sessionId/side-chat/:action', asyncHandler(async (req: Request, res: Response) => {
+  const parentId = parseSessionId(req.params.sessionId);
+  const childId = parseSessionId(req.body?.childId);
+  requireAccessibleSession(requireUserId(req), childId);
+  if (req.params.action === 'adopt') sessionsService.adoptSideChat(parentId, childId);
+  else if (req.params.action === 'close') await sessionsService.closeSideChat(parentId, childId);
+  else throw new AppError('Invalid side-chat action.', { code: 'INVALID_REQUEST', statusCode: 400 });
+  res.json(createApiSuccessResponse({ parentId, childId }));
+}));
+
+router.post('/sessions/:sessionId/revert', asyncHandler(async (req: Request, res: Response) => {
+  const sessionId = parseSessionId(req.params.sessionId);
+  const anchor = typeof req.body?.keepThroughId === 'string' ? req.body.keepThroughId.trim() : '';
+  if (!anchor || anchor.length > 512) throw new AppError('keepThroughId is required.', { code: 'INVALID_REVERT_ANCHOR', statusCode: 400 });
+  await sessionsService.revertSessionById(sessionId, anchor);
+  res.json(createApiSuccessResponse({ sessionId }));
+}));
+
 router.post(
   '/sessions/:sessionId/fork',
   asyncHandler(async (req: Request, res: Response) => {
@@ -1081,6 +1108,13 @@ router.get(
     const offset = parseBoundedIntegerQuery(req.query.offset, 'offset', 0, 0);
 
     res.setHeader('Cache-Control','private, no-store');
+    // Session access is checked before private revision validation. An unchanged
+    // snapshot needs neither decompression nor JSON serialization or a body.
+    if (req.query.view === 'outline' && typeof req.query.revision === 'string'
+      && await sessionsService.isOutlineUnchanged(sessionId, req.query.revision)) {
+      res.status(304).end();
+      return;
+    }
     const result = req.query.view === 'outline'
       ? await sessionsService.fetchOutline(sessionId)
       : await sessionsService.fetchHistory(sessionId, {limit,offset});

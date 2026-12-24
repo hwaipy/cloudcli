@@ -21,6 +21,7 @@ class ScriptedConnection {
       questions: [{ id: 'choice', header: 'Choice', question: 'Which?', options: [{ label: 'A', description: 'First' }] }], ...params,
     }) ?? false;
   }
+  goal: Event | null = null;
   closed = false;
   private listener: ((event: { method?: string; params?: unknown }) => void) | null = null;
   private onClose: ((error: Error) => void) | null = null;
@@ -28,7 +29,15 @@ class ScriptedConnection {
   async call(method: string, params?: unknown): Promise<unknown> {
     this.calls.push(method);
     this.callParams.push({ method, params });
-    if (method === 'thread/start') return { thread: { id: 'native-1' } };
+    if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'native-1' } };
+    if (method === 'thread/goal/get') return { goal: this.goal };
+    if (method === 'thread/goal/set') {
+      const input = params as Event;
+      this.goal = { threadId: 'native-1', objective: 'Fixture goal', status: 'active', tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 0, updatedAt: 0, ...this.goal, ...input };
+      this.emit('thread/goal/updated', { turnId: null, goal: this.goal });
+      return { goal: this.goal };
+    }
+    if (method === 'thread/goal/clear') { this.goal = null; this.emit('thread/goal/cleared', { turnId: null }); return {}; }
     if (method === 'turn/start') return { turn: { id: 'turn-1' } };
     if (method === 'turn/interrupt') return {};
     throw new Error(`Unexpected method: ${method}`);
@@ -72,7 +81,7 @@ function setup(options: { turnTimeoutMs?: number; interruptGraceMs?: number } = 
     isWebSocketWriter: true,
     send: (event) => events.push(event as Event),
   }, context);
-  return { connection, runtime, events, start };
+  return { connection, runtime, events, start, context };
 }
 
 async function waitForStart(connection: ScriptedConnection): Promise<void> {
@@ -86,6 +95,8 @@ test('App Server deltas replace one message and retain final-answer phase', asyn
   const { connection, runtime, events, start } = setup();
   const running = start();
   await waitForStart(connection);
+  connection.emit('turn/started', { turnId: 'turn-1', turn: { id: 'turn-1' } });
+  assert.ok(events.some((event) => event.kind === 'status' && event.text === '模型正在处理…'));
   connection.emit('item/started', { item: { type: 'agentMessage', id: 'answer-1', text: '', phase: 'final_answer' } });
   connection.emit('item/agentMessage/delta', { itemId: 'answer-1', delta: 'Hel' });
   connection.emit('item/agentMessage/delta', { itemId: 'answer-1', delta: 'lo' });
@@ -265,4 +276,153 @@ test('binds the gateway input to its native turn without duplicating native user
   assert.equal(inputs[0].id, 'local_request');
   assert.equal(inputs[0].transcriptAnchorId, 'turn-1');
   await runtime.shutdownAll();
+});
+
+
+test('native Goal owns automatic turns without additional host turn/start or premature completion', async () => {
+  const { connection, runtime, events, start, context } = setup();
+  const running = start({ nativeGoal: { objective: 'Verify fixture', tokenBudget: 500 } });
+  await waitForStart(connection);
+  for (let i = 0; i < 20 && !connection.calls.includes('thread/goal/set'); i++) await delay(1);
+  connection.emit('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  await delay(1);
+  assert.equal(events.some(event => event.kind === 'complete'), false);
+  connection.emit('turn/started', { turnId: 'turn-2', turn: { id: 'turn-2', status: 'inProgress' } });
+  connection.emit('item/completed', { turnId: 'turn-2', item: { type: 'agentMessage', id: 'native-answer-2', text: 'Second native round', phase: 'final_answer' } });
+  connection.emit('thread/goal/updated', { turnId: 'turn-2', goal: { ...connection.goal, status: 'budgetLimited', tokensUsed: 500 } });
+  connection.goal = { ...connection.goal, status: 'budgetLimited', tokensUsed: 500 };
+  connection.emit('turn/completed', { turnId: 'turn-2', turn: { id: 'turn-2', status: 'completed' } });
+  await running;
+  assert.equal(connection.calls.filter(method => method === 'turn/start').length, 1);
+  assert.ok(events.some(event => event.kind === 'text' && event.content === 'Second native round'));
+  assert.equal(events.filter(event => event.kind === 'complete').length, 1);
+  assert.equal((await runtime.goals.read('app-1', {}, context))?.status, 'budgetLimited');
+  await runtime.shutdownAll();
+});
+
+test('pause or clear stops future native rounds while preserving the current turn', async () => {
+  const { connection, runtime, events, start, context } = setup();
+  const running = start({ nativeGoal: { objective: 'Pause fixture' } });
+  await waitForStart(connection);
+  for (let i = 0; i < 20 && !connection.calls.includes('thread/goal/set'); i++) await delay(1);
+  await runtime.goals.control('app-1', 'pause', {}, context);
+  assert.equal(events.some(event => event.kind === 'complete'), false);
+  assert.equal(connection.calls.includes('turn/interrupt'), false);
+  connection.emit('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  await running;
+  await runtime.goals.control('app-1', 'clear', {}, context);
+  assert.equal(await runtime.goals.read('app-1', {}, context), null);
+  await runtime.shutdownAll();
+});
+
+test('reading stored Goal never resumes or starts a thread', async () => {
+  const { connection, runtime, context } = setup();
+  await runtime.goals.read('app-1', {}, { ...context, resolveProviderSessionId: () => 'native-1' });
+  assert.deepEqual(connection.calls, ['thread/goal/get']);
+  assert.equal(connection.closed, false, 'the read-only transport remains reusable');
+  await runtime.goals.read('app-1', {}, { ...context, resolveProviderSessionId: () => 'native-1' });
+  assert.deepEqual(connection.calls, ['thread/goal/get', 'thread/goal/get']);
+  await runtime.shutdownAll();
+  await delay(0);
+  assert.equal(connection.closed, true);
+});
+
+test('stop in the native continuation gap pauses the Goal even without a turn id', async () => {
+  const { connection, runtime, start } = setup();
+  const running = start({ nativeGoal: { objective: 'Stop fixture' } });
+  await waitForStart(connection);
+  for (let i = 0; i < 20 && !connection.calls.includes('thread/goal/set'); i++) await delay(1);
+  connection.emit('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  assert.equal(await runtime.abort('app-1'), true);
+  await running;
+  assert.equal(connection.goal?.status, 'paused');
+  await runtime.shutdownAll();
+});
+
+test('queued UI input during Goal setup pauses native continuation before yielding the run', async () => {
+  const { connection, runtime, context, start } = setup();
+  context.hasPendingUserInput = () => true;
+  const running = start({ nativeGoal: { objective: 'Yield to input' } });
+  await waitForStart(connection);
+  for (let i = 0; i < 20 && connection.goal?.status !== 'paused'; i++) await delay(1);
+  assert.equal(connection.goal?.status, 'paused');
+  connection.emit('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  await running;
+  await runtime.shutdownAll();
+});
+
+test('opening a stored active Goal pauses it before thread resume so no unowned auto turn can start', async () => {
+  const { connection, runtime, context, start } = setup();
+  connection.goal = { threadId: 'native-1', objective: 'Stored goal', status: 'active' };
+  context.resolveProviderSessionId = () => 'native-1';
+  const running = start();
+  await waitForStart(connection);
+  assert.deepEqual(connection.calls.slice(0, 4), ['thread/goal/get', 'thread/goal/set', 'thread/resume', 'turn/start']);
+  assert.equal(connection.goal.status, 'paused');
+  connection.emit('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  await running;
+  await runtime.shutdownAll();
+});
+
+test('stop during Goal preparation never starts a model turn after the stop', async () => {
+  const { connection, runtime, context, start } = setup();
+  let resolveModel!: (model: string) => void;
+  context.resolveResumeModel = () => new Promise<string>(resolve => { resolveModel = resolve; });
+  const running = start({ nativeGoal: { objective: 'Cancel before initialization' } });
+  await assert.rejects(start({ nativeGoal: { objective: 'Do not overlap preparation' } }), /尚未结束/);
+  assert.equal(await runtime.abort('app-1'), true);
+  resolveModel('fixture-model');
+  await running;
+  assert.equal(connection.calls.includes('turn/start'), false);
+  assert.equal(connection.calls.includes('thread/goal/set'), false);
+  await runtime.shutdownAll();
+});
+
+test('plan/side-chat turns stay read-only and never request write escalation', async () => {
+  const { connection, runtime, start } = setup();
+  const running = start({ permissionMode: 'plan', model: 'test-model' });
+  await waitForStart(connection);
+  const opened = connection.callParams.find(call => call.method === 'thread/start')?.params as Event;
+  const turn = connection.callParams.find(call => call.method === 'turn/start')?.params as Event;
+  assert.equal(opened.sandbox, 'read-only');
+  assert.equal(opened.approvalPolicy, 'never');
+  assert.deepEqual(turn.sandboxPolicy, { type: 'readOnly' });
+  assert.equal(turn.approvalPolicy, 'never');
+  connection.emit('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  await running;
+  await runtime.shutdownAll();
+});
+
+test('concurrent cold Goal reads coalesce and reuse one reader until native identity changes', async () => {
+ const made: ScriptedConnection[] = [];
+ const runtime = createCodexAppServerRuntime({ resolveIsolation: () => null, createConnection: () => { const c=new ScriptedConnection();made.push(c);return c as never; } });
+ const {context}=setup();let thread='native-1';
+ const ctx={...context,resolveProviderSessionId:()=>thread};
+ await Promise.all([runtime.goals.read('reader',{},ctx),runtime.goals.read('reader',{},ctx)]);
+ assert.equal(made.length,1);assert.equal(made[0].calls.length,1);
+ await runtime.goals.read('reader',{},ctx);assert.equal(made.length,1);
+ thread='native-2';await runtime.goals.read('reader',{},ctx);
+ assert.equal(made.length,2);assert.equal(made[0].closed,true);
+ await runtime.shutdownAll();
+});
+
+test('editing a live Goal uses its owning connection, preserves lifecycle and rejects stale editors',async()=>{
+ const {runtime,connection,start,context}=setup();
+ const running=start({nativeGoal:{objective:'Original',tokenBudget:1000}});
+ while(!connection.goal)await delay(1);
+ const initial={...connection.goal};
+ const updated=await runtime.goals.update('app-1','Revised','Original',{},context);
+ assert.equal(updated.objective,'Revised');assert.equal(updated.status,'active');assert.equal(updated.tokensUsed,initial.tokensUsed);
+ const mutation=connection.callParams.filter(x=>x.method==='thread/goal/set').at(-1)?.params as Event;
+ assert.equal(mutation.status,undefined);assert.equal(mutation.tokenBudget,undefined);
+ const writes=connection.calls.filter(x=>x==='thread/goal/set').length;
+ await runtime.goals.update('app-1','Revised','Original',{},context);
+ assert.equal(connection.calls.filter(x=>x==='thread/goal/set').length,writes,'lost ACK retry does not write again');
+ await assert.rejects(runtime.goals.update('app-1','Conflict','Original',{},context),/其他操作/);
+ await runtime.goals.control('app-1','pause',{},context);
+ connection.emit('turn/completed',{turn:{id:'turn-1',status:'completed'}});await running;
+ const paused=await runtime.goals.update('app-1','Paused revision','Revised',{},context);assert.equal(paused.status,'paused');
+ await runtime.goals.control('app-1','clear',{},context);
+ await assert.rejects(runtime.goals.update('app-1','Do not create','Paused revision',{},context),/没有可编辑/);
+ await runtime.shutdownAll();
 });

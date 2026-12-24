@@ -318,54 +318,9 @@ test('a rejected toggle surfaces the server error and leaves the catalog alone',
   assert.equal(result.current.currentProviderModel, 'default');
 });
 
-test('the model picker says which providers list only your models', () => {
-  // jsdom ships no ResizeObserver or scrollIntoView, which the picker's cmdk list uses.
-  vi.stubGlobal('ResizeObserver', class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  });
-  Element.prototype.scrollIntoView = () => undefined;
-  const renderPicker = (providerModelCatalog: Partial<Record<LLMProvider, ProviderModelsDefinition>>) => {
-    const view = render(
-      <ProviderSelectionEmptyState
-        selectedSession={null}
-        currentSessionId={null}
-        provider="claude"
-        setProvider={() => {}}
-        textareaRef={{ current: null }}
-        providerModels={{ claude: 'default', codex: 'gpt-5.6-sol', cursor: 'auto', opencode: '' }}
-        setProviderModel={() => {}}
-        providerModelCatalog={providerModelCatalog}
-        providerModelActions={createActions(async () => {})}
-        providerModelsLoading={false}
-        tasksEnabled={false}
-        isTaskMasterInstalled={null}
-        setInput={() => {}}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: /Click to change model/ }));
-    return view;
-  };
-  const codex: ProviderModelsDefinition = {
-    OPTIONS: [{ value: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', isCustom: false }],
-    DEFAULT: 'gpt-5.6-sol',
-    CUSTOM_MODELS_ONLY: false,
-  };
-
-  const merged = renderPicker({ claude: MERGED_CATALOG, codex });
-  screen.getByText('Built-in and custom models in one list');
-  merged.unmount();
-
-  // The flag on with no custom models lists the built-ins, so nothing changes.
-  const flagWithoutModels = renderPicker({
-    claude: { OPTIONS: [BUILT_IN], DEFAULT: 'default', CUSTOM_MODELS_ONLY: true },
-    codex,
-  });
-  screen.getByText('Built-in and custom models in one list');
-  flagWithoutModels.unmount();
-
-  renderPicker({ claude: CUSTOM_ONLY_CATALOG, codex });
-  screen.getByText('Only your models are listed for Anthropic');
-  assert.equal(isShown('Built-in and custom models in one list'), false);
+test('new conversation guidance has no duplicate model picker above the composer', () => {
+  const view=render(<ProviderSelectionEmptyState selectedSession={null} currentSessionId={null} tasksEnabled={false} isTaskMasterInstalled={null} setInput={()=>{}} />);
+  assert.equal(view.container.querySelectorAll('button,[role="combobox"],[role="dialog"]').length,0);
+  assert.equal(screen.queryByText('Click to change model'),null);
+  assert.ok(view.container.querySelector('h2'));
 });

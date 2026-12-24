@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
-import { render, screen } from '@testing-library/react';
-import { test } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
+import { test, vi } from 'vitest';
 
 import '@/modules/i18n';
 import ActivityIndicator from '@/modules/chat/transcript/ActivityIndicator';
@@ -38,7 +38,7 @@ test('a background-only session names its workflow, counts from its start and of
 
   assert.match(container.textContent ?? '', /Background work…/);
   assert.match(container.textContent ?? '', /Workflow frontend-architecture-audit/);
-  assert.match(container.textContent ?? '', /1m 5s/, 'elapsed since the task started, not since the pill mounted');
+  assert.match(container.textContent ?? '', /1min 05s/, 'elapsed since the task started, not since the pill mounted');
   assert.equal(screen.queryByRole('button', { name: 'Stop' }), null);
   assert.ok(container.querySelector('.bg-purple-500'), 'the dot is the cards\' purple, not the primary colour');
 });
@@ -79,4 +79,24 @@ test('a response in flight shows the primary dot without a second Stop button', 
   assert.equal(screen.queryByRole('button', { name: 'Stop' }), null);
   assert.ok(container.querySelector('.bg-primary'));
   assert.equal(container.querySelector('.bg-purple-500'), null);
+});
+
+
+test('running timer switches to hours at the one-hour boundary', () => {
+  vi.useFakeTimers();
+  const view = render(<ActivityIndicator activity={{ statusText: 'Thinking', canInterrupt: true, startedAt: Date.now() - 3599_000 }} />);
+  try {
+    assert.match(view.container.textContent ?? '', /59min 59s/);
+    act(() => { vi.advanceTimersByTime(1000); });
+    assert.match(view.container.textContent ?? '', /1h 00min 00s/);
+  } finally { view.unmount(); vi.useRealTimers(); }
+});
+
+test('a confirmed active Goal uses the dedicated control card instead of a duplicate processing row', async () => {
+  const {updateObservedGoalStatus}=await import('@/modules/chat/hooks/useObservedGoalStatus');
+  const {getHubStorageKey}=await import('@/shared/utils');
+  updateObservedGoalStatus(`${getHubStorageKey('goal-status')}:goal-inline-fixture`,'active');
+  const view=render(<ActivityIndicator sessionId="goal-inline-fixture" activity={{startedAt:Date.now(),statusText:null,canInterrupt:true}}/>);
+  assert.equal(view.container.textContent, '');
+  view.unmount();
 });

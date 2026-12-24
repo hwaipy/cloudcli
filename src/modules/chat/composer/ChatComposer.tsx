@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import BackgroundSendDialog from '@/modules/chat/composer/BackgroundSendDialog';
 import CommandMenu from '@/modules/chat/composer/CommandMenu';
 import ComposerAttachment from '@/modules/chat/composer/ComposerAttachment';
+import { AttachmentFeedback } from '@/modules/chat/composer/AttachmentFeedback';
 import { ComposerEffortMenu } from '@/modules/chat/composer/ComposerEffortMenu';
 import { ComposerModelMenu } from '@/modules/chat/composer/ComposerModelMenu';
 import { ComposerOverflowMenu } from '@/modules/chat/composer/ComposerOverflowMenu';
@@ -17,6 +18,7 @@ import TokenUsageSummary from '@/modules/chat/composer/TokenUsageSummary';
 import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
+import { isChatQuoteAttachment } from '@/shared/utils';
 import type { BackgroundSendChoice, BackgroundSendPrompt, PendingPermissionRequest, PermissionMode, ProviderModelOption, ScheduledMessage, SlashCommand } from '@/shared/types';
 
 type MentionableFile = {
@@ -25,6 +27,10 @@ type MentionableFile = {
 };
 
 type ChatComposerProps = {
+  /** Headerless side chat: retain only the question field and send action. */
+  compact?: boolean;
+  /** Metadata must confirm write access before any send action is enabled. */
+  sendDisabled?: boolean;
   pendingPermissionRequests: PendingPermissionRequest[];
   handlePermissionDecision: (
     requestIds: string | string[],
@@ -64,6 +70,9 @@ type ChatComposerProps = {
   attachedFiles: File[];
   onRemoveAttachment: (index: number) => void;
   fileErrors: Map<string, string>;
+  isUploadingAttachments?: boolean;
+  isSubmittingGoal?: boolean;
+  onDismissAttachmentErrors?: () => void;
   showFileDropdown: boolean;
   filteredFiles: MentionableFile[];
   selectedFileIndex: number;
@@ -128,9 +137,14 @@ export default function ChatComposer({
   onCancelEditMessage,
   scheduledMessages,
   onCancelScheduledMessage,
+  compact = false,
+  sendDisabled = false,
   attachedFiles,
   onRemoveAttachment,
   fileErrors,
+  isUploadingAttachments = false,
+  isSubmittingGoal = false,
+  onDismissAttachmentErrors,
   showFileDropdown,
   filteredFiles,
   selectedFileIndex,
@@ -244,7 +258,7 @@ export default function ChatComposer({
   );
 
   const canQueueDraft = isLoading && Boolean(input.trim() || attachedFiles.length > 0);
-  const submitAriaLabel = canQueueDraft
+  const submitAriaLabel = isSubmittingGoal ? '正在提交 Goal…' : canQueueDraft
     ? t('input.queue.sendNext', { defaultValue: 'Queue next message' })
     : isLoading
       ? t('input.stop')
@@ -272,6 +286,16 @@ export default function ChatComposer({
     if (remaining.reduce((sum, width) => sum + width, overflowWidth) + gaps <= availableControlWidth) break;
     collapseCount += 1;
   }
+
+  if (compact) return <form aria-label="侧聊输入框" onSubmit={onSubmit} className="shrink-0 border-t border-border bg-background p-2">
+    {pendingPermissionRequests.length > 0 && <PermissionRequestsBanner pendingPermissionRequests={pendingPermissionRequests} handlePermissionDecision={handlePermissionDecision} handleGrantToolPermission={handleGrantToolPermission} />}
+    {fileErrors.size > 0 && <AttachmentFeedback errors={fileErrors} fileCount={0} uploading={isUploadingAttachments} />}
+    {attachedFiles.length > 0 && <div className="mb-2 flex max-h-36 flex-wrap gap-2 overflow-y-auto">{attachedFiles.map((file, index) => <ComposerAttachment key={`${file.name}-${index}`} file={file} onRemove={() => onRemoveAttachment(index)} />)}</div>}
+    <div className="flex items-end gap-2">
+      <textarea ref={textareaRef} aria-label="侧聊问题" placeholder="询问这段内容…" value={input} onChange={onInputChange} onKeyDown={onTextareaKeyDown} rows={2} className="min-w-0 flex-1 resize-none rounded-lg border border-border bg-background px-3 py-2 text-base outline-none focus:ring-1 focus:ring-primary" />
+      <button type="submit" aria-label="发送侧聊问题" disabled={sendDisabled || isSubmittingGoal || isUploadingAttachments || (!input.trim() && !attachedFiles.length)} className="rounded-lg bg-primary p-2.5 text-primary-foreground disabled:opacity-40"><ArrowUpIcon className="h-5 w-5" /></button>
+    </div>
+  </form>;
 
   return (
     <div className="chat-composer-shell relative flex-shrink-0 px-2 pb-2 pt-0 sm:px-4 sm:pb-4 md:px-4 md:pb-6">
@@ -379,9 +403,10 @@ export default function ChatComposer({
             </div>
           )}
 
-          {attachedFiles.length > 0 && (
+          {(attachedFiles.length > 0 || fileErrors.size > 0) && (
             <PromptInputHeader>
               <div className="rounded-xl bg-muted/40 p-2">
+                <AttachmentFeedback errors={fileErrors} fileCount={attachedFiles.length} quoteCount={attachedFiles.filter(isChatQuoteAttachment).length} uploading={isUploadingAttachments} onDismiss={onDismissAttachmentErrors} />
                 <div className="flex flex-wrap gap-2">
                   {attachedFiles.map((file, index) => (
                     <ComposerAttachment
@@ -410,6 +435,7 @@ export default function ChatComposer({
               rows={1}
               className="sm:min-h-16"
               dir="auto"
+              enterKeyHint="enter"
               value={input}
               onChange={onInputChange}
               onClick={onTextareaClick}
@@ -501,7 +527,7 @@ export default function ChatComposer({
                       : undefined
               }
               disabled={
-                isLoading
+                sendDisabled || isSubmittingGoal || isUploadingAttachments ? true : isLoading
                   ? false
                   : isRecording
                     ? false
@@ -512,7 +538,7 @@ export default function ChatComposer({
               aria-label={submitAriaLabel}
               title={canQueueDraft && canSteer ? `${submitAriaLabel} (${queueShortcut})` : submitAriaLabel}
             >
-              {isTranscribing ? (
+              {isSubmittingGoal || isTranscribing ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : canQueueDraft ? (
                 <ArrowUpIcon className="h-4 w-4" />

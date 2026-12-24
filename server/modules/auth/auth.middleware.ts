@@ -127,8 +127,7 @@ const generateToken = (user) => {
       userId: user.id,
       username: user.username
     },
-    JWT_SECRET,
-    { expiresIn: '7d' }
+    JWT_SECRET
   );
 };
 

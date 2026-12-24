@@ -1,3 +1,4 @@
+import { sessionDraftsDb } from '@/modules/database/index.js';
 import { resolveIsolatedProject } from '@/modules/project-isolation/index.js';
 import { AppError } from '@/shared/utils.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
@@ -52,6 +53,7 @@ export function createProviderRuntimeService(
     provider: IProvider,
   ): ProviderRuntimeContext => ({
     resolveProviderSessionId: dependencies.resolveProviderSessionId,
+    hasPendingUserInput: (sessionId) => sessionDraftsDb.listQueuedMessages().some(message => message.sessionId === sessionId),
     resolveResumeModel: (sessionId, requestedModel) =>
       dependencies.resolveResumeModel(provider.id, sessionId, requestedModel),
     getProviderModels: async () => dependencies.getProviderModels(provider.id),
@@ -100,6 +102,38 @@ export function createProviderRuntimeService(
 
     async steer(providerName: LLMProvider, sessionId: string, text: string): Promise<boolean> {
       return Boolean(await dependencies.resolveProvider(providerName).runtime.steer?.(sessionId, text));
+    },
+
+    // Goal admission checks transport support without starting a second CLI/container.
+    assertGoalSupport() {
+      if (!dependencies.resolveProvider('codex').runtime.goals) throw new AppError('此后端不支持原生 Goal。', { code: 'GOAL_UNSUPPORTED', statusCode: 409 });
+    },
+
+    // Metadata callers must not wake a CLI, query native RPCs or wait for initialization.
+    peekGoal(sessionId: string) {
+      return dependencies.resolveProvider('codex').runtime.goals?.peek?.(sessionId);
+    },
+
+    async readGoal(sessionId: string, options: AnyRecord) {
+      const provider = dependencies.resolveProvider('codex');
+      if (!provider.runtime.goals) throw new AppError('此后端不支持原生 Goal。', { code: 'GOAL_UNSUPPORTED', statusCode: 409 });
+      return provider.runtime.goals.read(sessionId, options, createRuntimeContext(provider));
+    },
+
+    async controlGoal(sessionId: string, action: 'pause' | 'clear', options: AnyRecord) {
+      const provider = dependencies.resolveProvider('codex');
+      if (!provider.runtime.goals) throw new AppError('此后端不支持原生 Goal。', { code: 'GOAL_UNSUPPORTED', statusCode: 409 });
+      return provider.runtime.goals.control(sessionId, action, options, createRuntimeContext(provider));
+    },
+
+    async updateGoal(sessionId: string, objective: string, expectedObjective: string, options: AnyRecord) {
+      const provider = dependencies.resolveProvider('codex');
+      if (!provider.runtime.goals?.update) throw new AppError('此后端尚不支持编辑 Goal，请更新并重启后端。', { code: 'GOAL_EDIT_UNSUPPORTED', statusCode: 409 });
+      return provider.runtime.goals.update(sessionId, objective, expectedObjective, options, createRuntimeContext(provider));
+    },
+
+    async pauseGoalForQueuedInput(sessionId: string) {
+      await dependencies.resolveProvider('codex').runtime.goals?.pauseIfActive(sessionId);
     },
 
     async shutdown(): Promise<void> {

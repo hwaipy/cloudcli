@@ -76,6 +76,7 @@ function createStore(messagesBySession: Map<string, NormalizedMessage[]>) {
   });
 
   return {
+    hydrateHubCache: vi.fn(async (_sessionId: string) => {}),
     fetchFromServer: vi.fn(async (sessionId: string) => slotFor(sessionId)),
     fetchMore: vi.fn(async (sessionId: string) => ({ slot: slotFor(sessionId), prependedCount: 0 })),
     appendRealtime: vi.fn(),
@@ -97,20 +98,26 @@ function createStore(messagesBySession: Map<string, NormalizedMessage[]>) {
 async function renderChatSessionState(options: {
   session: ProjectSession;
   store: ReturnType<typeof createStore>;
+  refreshOnOpen?: boolean;
+  backgroundSynced?: boolean;
 }) {
   const { useChatSessionState } = await import('@/modules/chat/hooks/useChatSessionState');
+  const sendMessage=vi.fn(),resetStreamingState=vi.fn();
+  const statusCheckSentAtRef={current:new Map<string,number>()},lastSeqRef={current:new Map<string,number>()};
 
   return renderHook(
     ({ session }: { session: ProjectSession }) =>
       useChatSessionState({
         isActive: true,
+        refreshOnOpen: options.refreshOnOpen,
+        backgroundSynced: options.backgroundSynced,
         selectedProject: project,
         selectedSession: session,
         ws: null,
-        sendMessage: vi.fn(),
-        resetStreamingState: vi.fn(),
-        statusCheckSentAtRef: { current: new Map() },
-        lastSeqRef: { current: new Map() },
+        sendMessage,
+        resetStreamingState,
+        statusCheckSentAtRef,
+        lastSeqRef,
         sessionStore: options.store as never,
       }),
     { initialProps: { session: options.session } },
@@ -366,6 +373,23 @@ describe('search jump ownership', () => {
 });
 
 describe('visited session history cache', () => {
+  it('reveals a newly hydrated disk snapshot before the initial HTTP promise settles', async () => {
+    const store = createStore(new Map([[SESSION_A, [buildMessage(0, '2026-01-01T00:00:00Z')]]]));
+    const slot = store.getSessionSlot(SESSION_A);
+    slot.fetchedAt = 0;
+    store.getSessionSlot.mockImplementation(() => slot);
+    let release!: (value: typeof slot) => void;
+    store.fetchFromServer.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+    const { result, rerender } = await renderChatSessionState({ session: { id: SESSION_A }, store });
+    expect(result.current.isLoadingSessionMessages).toBe(true);
+    slot.fetchedAt = 1;
+    act(() => rerender({ session: { id: SESSION_A } }));
+    expect(result.current.isLoadingSessionMessages).toBe(false);
+    expect(result.current.allMessagesLoaded).toBe(true);
+    expect(result.current.totalMessages).toBe(1);
+    await act(async () => { release(slot); await Promise.resolve(); });
+  });
+
   it('reuses A after A → B → A without refetching the first page', async () => {
     const store = createStore(new Map([
       [SESSION_A, [buildMessage(0, '2026-01-01T00:00:00Z')]],
@@ -376,6 +400,44 @@ describe('visited session history cache', () => {
     act(() => rerender({ session: { id: SESSION_A } as ProjectSession }));
     expect(store.fetchFromServer).not.toHaveBeenCalled();
     expect(store.refreshLatestFromServer).not.toHaveBeenCalled();
+    expect(result.current.isLoadingSessionMessages).toBe(false);
+  });
+
+  it('revalidates a freshly cached inactive session when opened while keeping its content visible', async () => {
+    const store = createStore(new Map([[SESSION_A,[buildMessage(0,'2026-01-01T00:00:00Z')]]]));
+    const {result}=await renderChatSessionState({session:{id:SESSION_A},store,refreshOnOpen:true});
+    await act(async()=>{});
+    expect(store.isStale()).toBe(false);expect(store.refreshLatestFromServer).toHaveBeenCalled();
+    expect(result.current.isLoadingSessionMessages).toBe(false);
+  });
+
+  it('opens a synchronized disk cache without an HTTP history read', async () => {
+    const store = createStore(new Map([[SESSION_A,[buildMessage(0,'2026-01-01T00:00:00Z')]]]));
+    const slot = {...store.getSessionSlot(SESSION_A),fetchedAt:0,hubSync:{cursor:42,updatedAt:100,snapshotRevision:'snapshot'}};
+    store.getSessionSlot.mockReturnValue(slot);
+    store.hydrateHubCache.mockImplementation(async()=>{slot.fetchedAt=100;});
+    const {result}=await renderChatSessionState({session:{id:SESSION_A},store,backgroundSynced:true});
+    await act(async()=>{});
+    expect(store.hydrateHubCache).toHaveBeenCalledWith(SESSION_A);expect(store.fetchFromServer).not.toHaveBeenCalled();
+    expect(result.current.isLoadingSessionMessages).toBe(false);
+  });
+
+  it('loads missing Active history once instead of waiting indefinitely for background sync', async () => {
+    const store = createStore(new Map([[SESSION_A,[]]]));
+    const slot={...store.getSessionSlot(SESSION_A),fetchedAt:0};
+    store.getSessionSlot.mockReturnValue(slot);
+    store.fetchFromServer.mockImplementation(async()=>{slot.fetchedAt=100;return slot;});
+    await renderChatSessionState({session:{id:SESSION_A},store,backgroundSynced:true});
+    await act(async()=>{});
+    expect(store.hydrateHubCache).toHaveBeenCalledWith(SESSION_A);expect(store.fetchFromServer).toHaveBeenCalledOnce();
+  });
+
+  it('does not refetch an old Active cache when global Hub sync owns freshness', async () => {
+    const store = createStore(new Map([[SESSION_A,[buildMessage(0,'2026-01-01T00:00:00Z')]]]));
+    store.isStale.mockReturnValue(true);
+    const {result}=await renderChatSessionState({session:{id:SESSION_A},store,backgroundSynced:true});
+    await act(async()=>{});
+    expect(store.fetchFromServer).not.toHaveBeenCalled();expect(store.refreshLatestFromServer).not.toHaveBeenCalled();
     expect(result.current.isLoadingSessionMessages).toBe(false);
   });
 

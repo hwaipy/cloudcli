@@ -1,4 +1,4 @@
-// This entry stays dependency-free so the HTML logo appears before the app's
+// This entry stays dependency-free so the startup spinner appears before the app's
 // React, styles and provider modules start loading.
 export {};
 
@@ -48,16 +48,16 @@ track.setAttribute('aria-label', isChinese ? 'CloudCLI 加载进度' : 'CloudCLI
 setIndeterminate(labels.loading);
 
 const mounted = new Promise<void>((resolve) => {
-  if (root.childElementCount > 0) {
+  if (root.childElementCount > 0 && !root.querySelector('[data-startup-loading]')) {
     resolve();
     return;
   }
   const observer = new MutationObserver(() => {
-    if (root.childElementCount === 0) return;
+    if (root.childElementCount === 0 || root.querySelector('[data-startup-loading]')) return;
     observer.disconnect();
     resolve();
   });
-  observer.observe(root, { childList: true });
+  observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-startup-loading'] });
 });
 
 // Vite development has no fixed asset graph, so show bytes from completed
@@ -140,7 +140,8 @@ const downloadBootAssets = async (assets: BootAsset[]) => {
   }));
 };
 
-// Yield so the standalone logo paints before requesting the larger app graph.
+// Keep the same static spinner through resource loading, auth and workspace readiness.
+for (const animation of document.getElementById('boot-spinner')?.getAnimations?.() ?? []) animation.startTime = 0;
 setTimeout(async () => {
   const stopWatching = watchDevelopmentBytes();
   let bootAssets: BootAsset[] | null = null;
@@ -176,6 +177,7 @@ setTimeout(async () => {
   } catch (error) {
     stopWatching();
     console.error('CloudCLI failed to load:', error);
+    screen.dataset.error = '';
     status.textContent = labels.failed;
     retry.hidden = false;
   }

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { useCallback,useEffect,useMemo } from 'react';
 
+import { startVisiblePolling } from '@/shared/utils';
 import type { BackgroundTaskSummary,SessionActivity,SessionActivityMap } from '@/shared/types';
 import { api } from '@/shared/api';
 import { BackgroundSessionIdsContext,BusySessionIdsContext,type SessionProtectionActions,SessionProtectionActionsContext,SessionProtectionStateContext } from "@/shared/context/SessionProtectionContext";
@@ -153,17 +154,7 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
     }
   }, [syncProcessingSessions]);
 
-  useEffect(() => {
-    void refreshRunningSessions();
-  }, [refreshRunningSessions]);
-
-  useEffect(() => {
-    const interval = window.setInterval(() => {
-      void refreshRunningSessions();
-    }, 5000);
-
-    return () => window.clearInterval(interval);
-  }, [refreshRunningSessions]);
+  useEffect(() => startVisiblePolling(refreshRunningSessions, 5000), [refreshRunningSessions]);
 
   const actions = useMemo<SessionProtectionActions>(
     () => ({

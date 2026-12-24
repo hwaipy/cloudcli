@@ -16,6 +16,8 @@ import BrowserUseSettingsTab from '@/modules/settings/tabs/browser-use-settings/
 import NotificationsSettingsTab from '@/modules/settings/tabs/NotificationsSettingsTab';
 import TasksSettingsTab from '@/modules/settings/tabs/tasks-settings/TasksSettingsTab';
 import { PluginSettingsTab } from '@/modules/plugins';
+import PerformanceSettingsTab from '@/modules/settings/tabs/PerformanceSettingsTab';
+import BackupsSettingsTab from '@/modules/settings/tabs/BackupsSettingsTab';
 import AboutTab from '@/modules/settings/tabs/AboutTab';
 import UsersSettingsTab from '@/modules/settings/tabs/UsersSettingsTab';
 import { BackendQuota } from '@/modules/settings/tabs/BackendPlanUsageTab';
@@ -75,7 +77,7 @@ function Settings({ isOpen, onClose, projects: _projects = [], initialTab = 'age
   });
 
   useEffect(() => {
-    if ((!isAdmin && (activeTab === 'admin' || activeTab === 'browser')) || (IS_PLATFORM && activeTab === 'account')) setActiveTab('agents');
+    if ((!isAdmin && (activeTab === 'admin' || activeTab === 'browser' || activeTab === 'backups')) || (IS_PLATFORM && activeTab === 'account')) setActiveTab('agents');
   }, [activeTab, isAdmin, setActiveTab]);
 
   const {
@@ -242,6 +244,7 @@ function Settings({ isOpen, onClose, projects: _projects = [], initialTab = 'age
 
 
 
+              {activeTab === 'performance' && <PerformanceSettingsTab />}
               {activeTab === 'git' && <GitSettingsTab />}
 
 
@@ -295,6 +298,7 @@ function Settings({ isOpen, onClose, projects: _projects = [], initialTab = 'age
                 </div>
               </BackendApiProvider>} />}
 
+              {activeTab === 'backups' && isAdmin && <BackupsSettingsTab />}
               {activeTab === 'about' && <AboutTab />}
             </div>
           </main>

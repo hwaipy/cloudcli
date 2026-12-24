@@ -72,8 +72,8 @@ try {
     const pkg = JSON.parse(await fs.readFile(path.join(extracted, 'package.json'), 'utf8')); pkg.version = version;
     await fs.writeFile(path.join(extracted, 'package.json'), JSON.stringify(pkg));
     const entry = path.join(extracted, 'electron/hub/main.mjs');
-    const injection = `process.env.CLOUDCLI_DESKTOP_URL=${JSON.stringify(base)}; process.env.CLOUDCLI_DESKTOP_USER_DATA=${JSON.stringify(profile)}; process.env.CLOUDCLI_DESKTOP_UPDATE_URL=${JSON.stringify(new URL('/updates/', base).href)}; delete process.env.CLOUDCLI_DESKTOP_DISABLE_SHELL_UPDATES; app.commandLine.appendSwitch('remote-debugging-port',${JSON.stringify(String(debugPort))}); app.commandLine.appendSwitch('remote-debugging-address','127.0.0.1');\n`;
-    await fs.writeFile(entry, (await fs.readFile(entry, 'utf8')).replace('const root =', injection + 'const root ='));
+    const injection = `process.on('uncaughtExceptionMonitor',error=>{ fixtureFs.appendFileSync(${JSON.stringify(path.join(root,'main-errors.log'))},String(error?.stack||error)+'\\n'); }); dialog.showErrorBox=(title,message)=>{fixtureFs.appendFileSync(${JSON.stringify(path.join(root,'main-errors.log'))},title+' '+message+'\\n');}; process.env.CLOUDCLI_DESKTOP_URL=${JSON.stringify(base)}; process.env.CLOUDCLI_DESKTOP_USER_DATA=${JSON.stringify(profile)}; process.env.CLOUDCLI_DESKTOP_UPDATE_URL=${JSON.stringify(new URL('/updates/', base).href)}; delete process.env.CLOUDCLI_DESKTOP_DISABLE_SHELL_UPDATES; app.commandLine.appendSwitch('remote-debugging-port',${JSON.stringify(String(debugPort))}); app.commandLine.appendSwitch('remote-debugging-address','127.0.0.1');\n`;
+    await fs.writeFile(entry, "import fixtureFs from 'node:fs';\n"+(await fs.readFile(entry, 'utf8')).replace('const root =', injection + 'const root ='));
     await fs.rm(archive); await asar.createPackage(extracted, archive); await fs.rm(extracted, { recursive: true });
     const plist = path.join(destination, 'Contents/Info.plist');
     const integrity = JSON.parse(execFileSync('plutil', ['-extract', 'ElectronAsarIntegrity', 'json', '-o', '-', plist], { encoding: 'utf8' }));
@@ -107,6 +107,10 @@ try {
   assert.equal(execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', path.join(source, 'Contents/Info.plist')], { encoding: 'utf8' }).trim(), targetVersion);
   execFileSync('codesign', ['--verify', '--deep', '--strict', source]);
   console.log(`SIGNED_NATIVE_INSTALL_AND_RESTART_OK ${oldVersion} -> ${targetVersion}`);
+  let mainErrors = '';
+  try { mainErrors = await fs.readFile(path.join(root, 'main-errors.log'), 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  assert.equal(mainErrors, '', 'Native install/restart must not raise a main-process JS error');
+  console.log('NO_MAIN_PROCESS_JS_ERRORS');
 } finally {
   if (socket?.readyState === WebSocket.OPEN) { try { await call('Browser.close'); } catch {} socket.close(); }
   // A restarted fixture need not retain the original child PID; select only its unique bundle path.

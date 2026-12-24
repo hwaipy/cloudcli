@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { CLOUDCLI_WORDMARK_FONT_FAMILY } from '@/shared/constants';
 import { IS_PLATFORM } from '@/shared/utils';
 import { useVersionCheck } from '@/shared/hooks/useVersionCheck';
+import { ApplicationResourceSettings } from '@/modules/app-updates';
 import PremiumFeatureCard from '@/modules/settings/PremiumFeatureCard';
 
 const GITHUB_REPO_URL = 'https://github.com/hwaipy/cloudcli';
@@ -73,6 +74,8 @@ export default function AboutTab() {
           </p>
         </div>
       </div>
+
+      <ApplicationResourceSettings />
 
       {/* Star on GitHub button */}
       <a

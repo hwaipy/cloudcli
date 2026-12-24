@@ -92,3 +92,25 @@ test('legacy duplicate unread identities are normalized before restoring the Doc
   assert.equal(badges.at(-1), 1);
   await restored.update({ clearUnread: true });
 }));
+
+test('state exposes unique unread targets and arrival times for authoritative Hub reconciliation',()=>fixture(async({controller,notices,badges})=>{
+ await controller.scope('account-a');await controller.update({enabled:true});
+ await controller.receive(message());
+ const targets=controller.state().desktopNotifications.unreadSessions;
+ assert.equal(targets.length,1);assert.equal(targets[0].backendId,'one');assert.ok(targets[0].receivedAt>0);
+ await controller.update({readSessions:[{backendId:'one',sessionId:'session'}]});
+ assert.equal(badges.at(-1),0);assert.equal(controller.state().desktopNotifications.unreadSessions.length,0);
+}));
+
+test('a newer notification survives an older cross-device read reconciliation',()=>fixture(async({controller,badges})=>{
+ await controller.scope('account-a');await controller.update({enabled:true});
+ const original=Date.now;let now=10000;Date.now=()=>now;
+ try {
+  await controller.receive(message('one','session','first'));
+  now=10300;await controller.receive(message('one','session','second'));
+  await controller.update({readSessions:[{backendId:'one',sessionId:'session',throughReceivedAt:10200}]});
+  assert.equal(badges.at(-1),1);
+  await controller.update({readSessions:[{backendId:'one',sessionId:'session',throughReceivedAt:10400}]});
+  assert.equal(badges.at(-1),0);
+ } finally {Date.now=original;}
+}));

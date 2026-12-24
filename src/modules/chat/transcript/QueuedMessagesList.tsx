@@ -30,11 +30,12 @@ export default function QueuedMessagesList({ queuedDrafts, canSteer, onEdit, onD
           <QueuedMessageCard
             key={id}
             content={queuedDraft.content}
+            delivery={queuedDraft.delivery}
             attachmentCount={queuedDraft.uploadedAttachments?.length ?? queuedDraft.attachments.length}
             position={index + 1}
             total={queuedDrafts.length}
             isDropTarget={dropTargetId === id}
-            canSteer={canSteer && id !== 'legacy' && !!queuedDraft.content.trim() && queuedDraft.attachments.length === 0 && (queuedDraft.uploadedAttachments?.length ?? 0) === 0}
+            canSteer={canSteer && !queuedDraft.delivery && id !== 'legacy' && !!queuedDraft.content.trim() && queuedDraft.attachments.length === 0 && (queuedDraft.uploadedAttachments?.length ?? 0) === 0}
             onEdit={() => onEdit(id)}
             onSteer={() => onSteer(id)}
             onDelete={() => onDelete(id)}

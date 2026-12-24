@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 
+import { startVisiblePolling } from '@/shared/utils';
 import { api } from '@/shared/api';
 import type { GitRemoteStatus, GitStatusResponse, WorkspaceGitSummary } from '@/shared/types';
 
 /** WorkspaceHeader reads compact repository metadata without loading diffs or commit history. */
-export function useWorkspaceGitSummary(projectId: string, enabled: boolean, activeTab: string): WorkspaceGitSummary | null {
+export function useWorkspaceGitSummary(projectId: string, enabled: boolean, _activeTab: string): WorkspaceGitSummary | null {
   // Key results by project so switching projects never displays another folder's counts.
   const [result, setResult] = useState<{ projectId: string; summary: WorkspaceGitSummary } | null>(null);
   useEffect(() => {
@@ -16,20 +17,24 @@ export function useWorkspaceGitSummary(projectId: string, enabled: boolean, acti
       if (pending || document.visibilityState === 'hidden') return;
       pending = true;
       controller = new AbortController();
-      const timeout = setTimeout(() => controller?.abort(), 10000);
+      // Strict containers may need credential/SSH preparation before the first Git read.
+      // Keep that bounded wait separate from the optional upstream metadata request.
+      let timeout = setTimeout(() => controller?.abort(), 60000);
       try {
         const response = await api.git.status(projectId, { signal: controller.signal });
         if (!response.ok) return;
         const status = await response.json() as GitStatusResponse;
         if (disposed || controller.signal.aborted) return;
         if (status.notGitRepository) {
-          setResult({ projectId, summary: { isRepository: false, changedFiles: 0, ahead: 0 } });
+          setResult(previous => previous?.projectId === projectId && !previous.summary.isRepository ? previous : { projectId, summary: { isRepository: false, changedFiles: 0, ahead: 0 } });
           return;
         }
         if (status.error) return;
         const changedFiles = new Set([...(status.modified ?? []), ...(status.added ?? []), ...(status.deleted ?? []), ...(status.untracked ?? []), ...(status.staged ?? [])]).size;
         // Publish local changes even if upstream metadata is unavailable.
         setResult(previous => ({ projectId, summary: { isRepository: true, changedFiles, ahead: previous?.projectId === projectId ? previous.summary.ahead : 0 } }));
+        clearTimeout(timeout);
+        timeout = setTimeout(() => controller?.abort(), 10000);
         const remoteResponse = await api.git.remoteStatus(projectId, { signal: controller.signal });
         if (!remoteResponse.ok) return;
         const remote = await remoteResponse.json() as GitRemoteStatus;
@@ -39,18 +44,8 @@ export function useWorkspaceGitSummary(projectId: string, enabled: boolean, acti
       } catch { /* Transient network failures must not erase a known repository state. */ }
       finally { clearTimeout(timeout); pending = false; }
     };
-    void refresh();
-    const timer = setInterval(() => void refresh(), 10000);
-    const onFocus = () => void refresh();
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onFocus);
-    return () => {
-      disposed = true;
-      controller?.abort();
-      clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onFocus);
-    };
-  }, [projectId, enabled, activeTab]);
+    const stop = startVisiblePolling(refresh, 30000);
+    return () => { disposed = true; controller?.abort(); stop(); };
+  }, [projectId, enabled]);
   return enabled && result?.projectId === projectId ? result.summary : null;
 }

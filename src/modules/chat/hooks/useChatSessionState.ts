@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { MutableRefObject } from 'react';
 
 import { api } from '@/shared/api';
@@ -91,6 +91,10 @@ export function visibleCountToReveal(total: number, index: number, current: numb
 
 type UseChatSessionStateArgs = {
   isActive: boolean;
+  /** Inactive collections have no background prefetch, so each open revalidates them. */
+  refreshOnOpen?: boolean;
+  /** Global Hub sync owns freshness checks for Active sessions, including cold disk caches. */
+  backgroundSynced?: boolean;
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
   ws: WebSocket | null;
@@ -194,6 +198,8 @@ function chatMessageToNormalized(
 
 export function useChatSessionState({
   isActive,
+  refreshOnOpen = false,
+  backgroundSynced = false,
   selectedProject,
   selectedSession,
   ws,
@@ -208,7 +214,8 @@ export function useChatSessionState({
   sessionStore,
 }: UseChatSessionStateArgs) {
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(selectedSession?.id || null);
-  const [isLoadingSessionMessages, setIsLoadingSessionMessages] = useState(false);
+  // HTTP may still be pending after IndexedDB has supplied a readable transcript.
+  const [isFetchingSessionMessages, setIsLoadingSessionMessages] = useState(false);
   const [isLoadingMoreMessages, setIsLoadingMoreMessages] = useState(false);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [totalMessages, setTotalMessages] = useState(0);
@@ -329,6 +336,14 @@ export function useChatSessionState({
   /* ---------------------------------------------------------------- */
 
   const activeSessionId = selectedSession?.id || currentSessionId || null;
+  // Global history notifies only the session displayed by this particular view.
+  const subscribeHistory = useCallback((listener: () => void) => activeSessionId && isActive
+    ? sessionStore.subscribeSession?.(activeSessionId, listener) ?? (() => {}) : () => {}, [activeSessionId, isActive, sessionStore]);
+  const historyRevision = useCallback(() => activeSessionId && isActive ? sessionStore.getSessionRevision?.(activeSessionId) ?? 0 : 0, [activeSessionId, isActive, sessionStore]);
+  useSyncExternalStore(subscribeHistory, historyRevision, historyRevision);
+
+  const isLoadingSessionMessages = isFetchingSessionMessages
+    && !(activeSessionId && sessionStore.getSessionSlot(activeSessionId)?.fetchedAt);
 
   // The activity indicator always reflects the latest status of the session
   // being viewed — never stale local UI state from the last time it was
@@ -382,8 +397,10 @@ export function useChatSessionState({
   }
 
   const requestLatestMessages = useCallback((sessionId: string, allowNetwork = isActiveRef.current) => (
-    refreshCoordinatorRef.current?.request(sessionId, allowNetwork) ?? Promise.resolve()
-  ), []);
+    // Global Active sync also owns completion/watcher refreshes, not just navigation.
+    backgroundSynced && !refreshOnOpen ? Promise.resolve()
+      : refreshCoordinatorRef.current?.request(sessionId, allowNetwork) ?? Promise.resolve()
+  ), [backgroundSynced, refreshOnOpen]);
 
   /* ---------------------------------------------------------------- */
   /*  Derive chatMessages from the store                              */
@@ -415,7 +432,7 @@ export function useChatSessionState({
       return;
     }
 
-    const prov = readSelectedProvider();
+    const prov = pendingUserMessage.provider ?? readSelectedProvider();
     const normalized = chatMessageToNormalized(pendingUserMessage, activeSessionId, prov);
     if (normalized) {
       sessionStore.appendRealtime(activeSessionId, normalized);
@@ -436,6 +453,18 @@ export function useChatSessionState({
   const sessionHistoryErrorCode = activeSessionId
     ? sessionStore.getSessionSlot(activeSessionId)?.historyErrorCode
     : undefined;
+  const hydratedSlot = activeSessionId ? sessionStore.getSessionSlot(activeSessionId) : undefined;
+  // IndexedDB may hydrate before the HTTP promise settles. Publish its paging
+  // metadata now so the cached transcript behaves like an already loaded view.
+  useEffect(() => {
+    if (!isFetchingSessionMessages || !hydratedSlot?.fetchedAt) return;
+    setHasMoreMessages(hydratedSlot.hasMore);
+    setTotalMessages(hydratedSlot.total);
+    messagesOffsetRef.current = hydratedSlot.offset;
+    setAllMessagesLoaded(!hydratedSlot.hasMore);
+    allMessagesLoadedRef.current = !hydratedSlot.hasMore;
+    if (hydratedSlot.tokenUsage !== undefined) setTokenBudget((hydratedSlot.tokenUsage as Record<string, unknown> | null) ?? null);
+  }, [isFetchingSessionMessages, hydratedSlot, hydratedSlot?.fetchedAt, hydratedSlot?.hasMore, hydratedSlot?.total, hydratedSlot?.offset, hydratedSlot?.tokenUsage]);
 
   const chatMessages = useMemo(() => {
     const all = normalizedToChatMessages(storeMessages);
@@ -463,7 +492,7 @@ export function useChatSessionState({
       if(msg.sender)sessionStore.confirmUserSender(targetSessionId,msg.realtimeMessageId,msg.sender);
       return;
     }
-    const prov = readSelectedProvider();
+    const prov = msg.provider ?? readSelectedProvider();
     const normalized = chatMessageToNormalized(msg, targetSessionId, prov);
     if (normalized) {
       sessionStore.appendRealtime(targetSessionId, normalized);
@@ -735,30 +764,22 @@ export function useChatSessionState({
     };
   }, [chatMessages.length, isActive, isLoadingSessionMessages, scrollToBottom]);
 
-  // Session replay/subscription remains active regardless of which main tab is
-  // visible. Only persisted-history HTTP traffic is visibility-gated below.
-  useEffect(() => {
-    if (!selectedSession || !selectedProject || !ws) return;
-
-    statusCheckSentAtRef.current.set(selectedSession.id, Date.now());
-    sendMessage({
-      type: 'chat.subscribe',
-      sessions: [{
-        sessionId: selectedSession.id,
-        lastSeq: lastSeqRef.current.get(selectedSession.id) ?? 0,
-      }],
-    });
-  }, [lastSeqRef, selectedProject, selectedSession, sendMessage, statusCheckSentAtRef, ws]);
-
-  // Main session loading effect — store-based.
-  //
-  // Navigation depends on identity; list object refreshes must not restart history loading.
   const selectedSessionIdForLoad = selectedSession?.id ?? null;
+  const selectedProjectIdForLoad = selectedProject?.projectId ?? null;
+  // Only an open chat receives native streaming; Hub maintains offscreen Active caches.
+  useEffect(() => {
+    if (!isActive || !selectedSessionIdForLoad || !selectedProjectIdForLoad || !ws) return;
+    statusCheckSentAtRef.current.set(selectedSessionIdForLoad, Date.now());
+    sendMessage({type:'chat.subscribe',sessions:[{sessionId:selectedSessionIdForLoad,lastSeq:lastSeqRef.current.get(selectedSessionIdForLoad)??0}]});
+    return () => { sendMessage({type:'chat.unsubscribe',sessions:[{sessionId:selectedSessionIdForLoad}]}); };
+  }, [isActive,lastSeqRef,selectedProjectIdForLoad,selectedSessionIdForLoad,sendMessage,statusCheckSentAtRef,ws]);
+
+  // Navigation depends on identity, not refreshed sidebar objects.
   const loadedSessionIdRef = useRef(currentSessionId);
   useLayoutEffect(() => { loadedSessionIdRef.current = currentSessionId; }, [currentSessionId]);
   useEffect(() => {
     const previouslyLoadedSessionId = loadedSessionIdRef.current;
-    if (!selectedSessionIdForLoad || !selectedProject) {
+    if (!selectedSessionIdForLoad || !selectedProjectIdForLoad) {
       // A freshly created session can be mid-run before the router has a
       // canonical selectedSession (the URL effect synthesizes one on the
       // next render). Keep the active view intact instead of wiping it — but
@@ -786,19 +807,17 @@ export function useChatSessionState({
     }
 
     const selectedSessionId = selectedSessionIdForLoad;
-    const sessionKey = `${selectedSessionId}:${selectedProject.projectId}`;
+    const sessionKey = `${selectedSessionId}:${selectedProjectIdForLoad}`;
 
     const existingSlot = sessionStore.getSessionSlot(selectedSessionId);
     const isCurrentHydratedSession =
       lastLoadedSessionKeyRef.current === sessionKey
       && Boolean(existingSlot?.fetchedAt);
 
-    // Returning from another tab must not reset pagination or scroll. Refresh
-    // a stale hydrated session through the bounded tail path instead.
+    // Keep cached rows and scroll intact. Hub-owned Active freshness is global;
+    // inactive collections and local-only stores still revalidate here.
     if (isCurrentHydratedSession) {
-      if (sessionStore.isStale(selectedSessionId)) {
-        void requestLatestMessages(selectedSessionId);
-      }
+      if (refreshOnOpen || (!backgroundSynced && sessionStore.isStale(selectedSessionId))) void requestLatestMessages(selectedSessionId);
       return;
     }
 
@@ -839,20 +858,29 @@ export function useChatSessionState({
       allMessagesLoadedRef.current = !existingSlot.hasMore;
       setTokenBudget((existingSlot.tokenUsage as Record<string, unknown> | null) ?? null);
       setIsLoadingSessionMessages(false);
-      if (sessionStore.isStale(selectedSessionId)) void requestLatestMessages(selectedSessionId);
+      if (refreshOnOpen || (!backgroundSynced && sessionStore.isStale(selectedSessionId))) void requestLatestMessages(selectedSessionId);
       return;
     }
 
     // Fetch from server → store updates → chatMessages re-derives automatically
     setIsLoadingSessionMessages(true);
-    sessionStore.fetchFromServer(selectedSessionId, {
-      limit: SESSION_MESSAGES_PAGE_SIZE,
-      offset: 0,
-      canRequest: () => (
-        isActiveRef.current
-        && activeSessionIdRef.current === selectedSessionId
-      ),
-    }).then(slot => {
+    const load = async () => {
+      if (backgroundSynced && !refreshOnOpen) {
+        await sessionStore.hydrateHubCache(selectedSessionId);
+        if (!isActiveRef.current || activeSessionIdRef.current !== selectedSessionId) return null;
+        const cached = sessionStore.getSessionSlot(selectedSessionId);
+        if (cached?.fetchedAt && cached.hubSync) return cached;
+      }
+      return sessionStore.fetchFromServer(selectedSessionId, {
+        limit: SESSION_MESSAGES_PAGE_SIZE,
+        offset: 0,
+        canRequest: () => (
+          isActiveRef.current
+          && activeSessionIdRef.current === selectedSessionId
+        ),
+      });
+    };
+    void load().then(slot => {
       if (activeSessionIdRef.current !== selectedSessionId) return;
       if (slot) {
         setHasMoreMessages(slot.hasMore);
@@ -868,9 +896,11 @@ export function useChatSessionState({
     });
   }, [
     isActive,
+    refreshOnOpen,
+    backgroundSynced,
     resetStreamingState,
     requestLatestMessages,
-    selectedProject,
+    selectedProjectIdForLoad,
     selectedSessionIdForLoad,
     sessionStore,
   ]);
@@ -1073,7 +1103,7 @@ export function useChatSessionState({
     const container = scrollContainerRef.current;
     if (!container) return;
     scrollPositionRef.current = { height: container.scrollHeight, top: container.scrollTop };
-  });
+  }, [isActive, activeSessionId, visibleMessages]);
 
   useEffect(() => {
     if (!isActive) return;

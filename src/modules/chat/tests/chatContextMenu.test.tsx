@@ -36,3 +36,15 @@ test('a completed answer offers the round-end fork in its footer and context men
   fireEvent.click(screen.getByRole('menuitem', { name: '分叉至本轮结束…' }));
   expect(onFork).toHaveBeenCalledTimes(2);
 });
+
+
+test('completed older answers expose the same Revert action in their footer and context menu', () => {
+  const onRevert = vi.fn();
+  const message: ChatMessage = { type: 'assistant', content: 'Retained answer', timestamp: 1, forkAnchorId: 'turn-a', revertAnchorId: 'turn-a' };
+  render(<UiPreferencesProvider><ContextMenuProvider><MessageComponent message={message} prevMessage={null} createDiff={() => []} provider="codex" onRevertFromMessage={onRevert} /></ContextMenuProvider></UiPreferencesProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Revert 至本轮结束' }));
+  expect(onRevert).toHaveBeenCalledWith(message);
+  fireEvent.contextMenu(screen.getByText('Retained answer'));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Revert 至本轮结束…' }));
+  expect(onRevert).toHaveBeenCalledTimes(2);
+});

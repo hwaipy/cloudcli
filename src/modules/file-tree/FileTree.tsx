@@ -6,6 +6,7 @@ import { AlertTriangle, Check, X, Loader2, Folder, Upload } from 'lucide-react';
 import { cn } from '@/shared/utils';
 import { ICON_SIZE_CLASS, getFileIconData } from '@/modules/file-tree/utils/fileIcons';
 import { useExpandedDirectories } from '@/modules/file-tree/hooks/useExpandedDirectories';
+import { useOptimisticFileTree } from '@/modules/file-tree/hooks/useOptimisticFileTree';
 import { useFileTreeData } from '@/modules/file-tree/hooks/useFileTreeData';
 import { useFileTreeOperations } from '@/modules/file-tree/hooks/useFileTreeOperations';
 import { useFileTreeSearch } from '@/modules/file-tree/hooks/useFileTreeSearch';
@@ -52,7 +53,8 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
     }
   }, [toast]);
 
-  const { files, loading, error, refreshFiles } = useFileTreeData(selectedProject);
+  const { files: serverFiles, loading, error, refreshFiles } = useFileTreeData(selectedProject);
+  const { files, run: runOptimistic } = useOptimisticFileTree(serverFiles, selectedProject?.projectId);
   const { viewMode, changeViewMode } = useFileTreeViewMode();
   const { expandedDirs, toggleDirectory, expandDirectories, collapseAll } = useExpandedDirectories();
   const { searchQuery, setSearchQuery, filteredFiles } = useFileTreeSearch({
@@ -84,6 +86,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
   const operations = useFileTreeOperations({
     selectedProject,
     onRefresh: refreshFiles,
+    runOptimistic,
     showToast,
   });
 

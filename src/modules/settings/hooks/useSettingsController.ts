@@ -48,7 +48,7 @@ type NotificationPreferencesResponse = {
 
 type ActiveLoginProvider = AgentProvider | '';
 
-const KNOWN_MAIN_TABS: SettingsMainTab[] = ['usage', 'agents', 'appearance', 'git', 'api', 'voice', 'tasks', 'browser', 'notifications', 'plugins', 'account', 'admin', 'backends', 'about'];
+const KNOWN_MAIN_TABS: SettingsMainTab[] = ['usage', 'agents', 'appearance', 'git', 'api', 'voice', 'tasks', 'browser', 'notifications', 'plugins', 'account', 'admin', 'backends', 'performance', 'about'];
 
 const normalizeMainTab = (tab: string): SettingsMainTab => {
   if (tab === 'agents' || tab === 'usage') return 'backends';

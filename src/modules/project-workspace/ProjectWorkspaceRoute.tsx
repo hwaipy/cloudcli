@@ -4,7 +4,6 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { PaletteOpsProvider } from '@/modules/command-palette';
 import { ProjectsStateProvider } from '@/modules/project-workspace/context/ProjectsStateProvider';
 import { useSessionProtectionActions } from '@/shared/context/SessionProtectionContext';
-import { SessionProtectionProvider } from '@/shared/context/SessionProtectionProvider';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
 import { useVisualViewportKeyboardOffset } from '@/modules/project-workspace/hooks/useVisualViewportKeyboardOffset';
@@ -15,11 +14,11 @@ const MemoizedProjectWorkspaceRouteContent = memo(ProjectWorkspaceRouteContent);
 /** This module's only public export: rendered by App for the "/" and "/session/:sessionId" routes. */
 export default function ProjectWorkspaceRoute() {
   return (
-    <SessionProtectionProvider>
+    <>
       <PaletteOpsProvider>
         <MemoizedProjectWorkspaceRouteContent />
       </PaletteOpsProvider>
-    </SessionProtectionProvider>
+    </>
   );
 }
 

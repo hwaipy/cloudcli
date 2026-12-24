@@ -660,6 +660,9 @@ export const runMigrations = (db: Database) => {
     db.exec('CREATE INDEX IF NOT EXISTS idx_scheduled_messages_session ON scheduled_messages(session_id)');
     addColumnToTableIfNotExists(db, 'sessions', getTableInfo(db, 'sessions').map(column => column.name), 'isStashed', 'BOOLEAN NOT NULL DEFAULT 0');
     addColumnToTableIfNotExists(db, 'sessions', getTableInfo(db, 'sessions').map(column => column.name), 'sidebar_state_explicit', 'BOOLEAN NOT NULL DEFAULT 0');
+    addColumnToTableIfNotExists(db, 'sessions', getTableInfo(db, 'sessions').map(column => column.name), 'side_chat_parent_id', 'TEXT');
+    addColumnToTableIfNotExists(db, 'sessions', getTableInfo(db, 'sessions').map(column => column.name), 'side_chat_closed_at', 'TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_side_parent ON sessions(side_chat_parent_id, side_chat_closed_at)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_filing ON sessions(isArchived, isStashed)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_is_archived ON sessions(isArchived)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_projects_is_starred ON projects(isStarred)');

@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 
+import { formatCompactAge, formatDateTime24 } from '@/shared/utils';
 import type { FileTreeNode } from '@/shared/types';
 
 const IMAGE_FILE_EXTENSIONS = new Set([
@@ -66,25 +67,11 @@ export function formatRelativeTime(date: string | undefined, t: TFunction): stri
 
   const now = new Date();
   const past = new Date(date);
-  const diffInSeconds = Math.floor((now.getTime() - past.getTime()) / 1000);
-
-  if (diffInSeconds < 60) {
-    return t('fileTree.justNow');
-  }
-
-  if (diffInSeconds < 3600) {
-    return t('fileTree.minAgo', { count: Math.floor(diffInSeconds / 60) });
-  }
-
-  if (diffInSeconds < 86400) {
-    return t('fileTree.hoursAgo', { count: Math.floor(diffInSeconds / 3600) });
-  }
-
-  if (diffInSeconds < 2592000) {
-    return t('fileTree.daysAgo', { count: Math.floor(diffInSeconds / 86400) });
-  }
-
-  return past.toLocaleDateString();
+  if (!Number.isFinite(past.getTime())) return '—';
+  const ageMs = Math.max(0, now.getTime() - past.getTime());
+  if (ageMs < 60000) return t('fileTree.justNow');
+  if (ageMs < 2592000000) return formatCompactAge(date, now);
+  return formatDateTime24(past, { year: 'numeric', month: 'numeric', day: 'numeric' });
 }
 
 export function isImageFile(filename: string): boolean {

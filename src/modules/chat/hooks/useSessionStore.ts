@@ -4,15 +4,16 @@
  * Holds per-session state in a Map keyed by sessionId.
  * Session switch = change activeSessionId pointer. No clearing. Old data stays.
  * WebSocket handler = store.appendRealtime(msg.sessionId, msg). One line.
- * No localStorage for messages. Backend JSONL is the source of truth.
+ * IndexedDB is an optional first-level cache. Backend history remains authoritative.
  */
 
 import { useCallback, useMemo, useRef, useState } from 'react';
 
+import { deleteSessionOutline, readOutlineHubCheckpoint, equalOutlineRows, readSessionOutline, writeSessionOutline } from '@/modules/chat/utils/sessionOutlineCache';
 import { reconcileSessionInputStatus } from '@/shared/context/SessionInputStatus';
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import { api } from '@/shared/api';
-import type { LLMProvider, NormalizedMessage, MessageSender, SessionHistoryProgress } from '@/shared/types';
+import type { LLMProvider, NormalizedMessage, MessageSender, SessionHistoryProgress, HubHistoryCheckpoint } from '@/shared/types';
 import { removeOptimisticUserEchoes } from '@/modules/chat/utils/sessionMessageReconciliation';
 import { useOptionalAuth } from '@/modules/auth';
 import { getHubResourceBackend, isStorableChatMessage } from '@/shared/utils';
@@ -27,6 +28,8 @@ import type { SessionMessagesRequestOptions } from '@/modules/chat/utils/session
 export type SessionStatus = 'idle' | 'loading' | 'streaming' | 'error';
 
 export type SessionSlot = {
+  /** Advance only after corresponding Hub data has been applied to this slot. */
+  hubSync?: HubHistoryCheckpoint;
   serverMessages: NormalizedMessage[];
   realtimeMessages: NormalizedMessage[];
   merged: NormalizedMessage[];
@@ -50,6 +53,10 @@ export type SessionSlot = {
   historyRevision?: string;
   /** Phase-specific, measured loading progress for the active history request. */
   historyProgress?: SessionHistoryProgress;
+  /** Invalidates pending disk reads and old HTTP responses when history is edited or removed. */
+  _cacheEpoch: number;
+  /** Disk-restored live rows may belong to an edited-away turn; fresh socket events remove their IDs here. */
+  _restoredRealtimeIds?: Set<string>;
 };
 
 const EMPTY: NormalizedMessage[] = [];
@@ -75,6 +82,7 @@ function createEmptySlot(): SessionSlot {
     // endpoint with it.
     tokenUsage: undefined,
     _historyMutationQueue: Promise.resolve(),
+    _cacheEpoch: 0,
   };
 }
 
@@ -103,26 +111,15 @@ async function requestSessionHistoryPage(
   options: SessionMessagesRequestOptions,
   view: 'outline' | 'full' = 'outline',
   onProgress?: (progress: SessionHistoryProgress) => void,
+  cached?: SessionHistoryPage,
 ): Promise<SessionHistoryPage> {
-  const controller=new AbortController();
-  let timer:ReturnType<typeof setTimeout> | undefined;
-  let receiving=false;
-  const poll=async()=>{
-    if(!onProgress||typeof api.providers.sessionHistoryProgress!=='function')return;
-    try{
-      const response=await api.providers.sessionHistoryProgress(sessionId,{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(3000)])});
-      if(!response.ok)return; // Older backends have no progress endpoint.
-      const body=await response.json() as {data?:SessionHistoryProgress};
-      if(!controller.signal.aborted&&!receiving&&body.data&&['reading','indexing'].includes(body.data.stage))onProgress(body.data);
-    }catch{ /* A progress probe must never fail the history request itself. */ }
-    if(!controller.signal.aborted&&!receiving)timer=setTimeout(()=>void poll(),500);
-  };
-  if(onProgress&&view==='outline'){onProgress({stage:'reading'});void poll();}
-  try{
+  if (onProgress && view === 'outline') onProgress({ stage: 'reading' });
+  {
     let response:Response;
     try {
-      response=await api.providers.sessionMessages(sessionId, view==='outline'?{...options,view:'outline'}:options, {signal:AbortSignal.timeout(SESSION_HISTORY_REQUEST_TIMEOUT_MS)});
+      response=await api.providers.sessionMessages(sessionId, view==='outline'?{...options,view:'outline',...(cached?.historyRevision ? {revision:cached.historyRevision} : {})}:options, {signal:AbortSignal.timeout(SESSION_HISTORY_REQUEST_TIMEOUT_MS)});
     } catch(error){throw new SessionHistoryError('request',error);}
+    if (response.status === 304 && cached?.historyRevision) return cached;
     if(!response.ok){
       let code:string|undefined;
       try{
@@ -130,9 +127,8 @@ async function requestSessionHistoryPage(
         const candidate=body?.error&&typeof body.error==='object'?body.error.code:body?.code;
         if(typeof candidate==='string')code=candidate;
       }catch{ /* A proxy may return a non-JSON failure. */ }
-      throw new SessionHistoryError('request',`HTTP ${response.status}`,code);
+      throw new SessionHistoryError('request',`HTTP ${response.status}`,code,response.status);
     }
-    receiving=true;controller.abort();if(timer)clearTimeout(timer);
     let body:unknown;
     try{
       if(onProgress&&response.body?.getReader){
@@ -145,7 +141,7 @@ async function requestSessionHistoryPage(
           while(true){
             const {done,value}=await reader.read();if(done)break;
             completed+=value.byteLength;chunks.push(decoder.decode(value,{stream:true}));
-            if(Date.now()-lastUpdate>=80){onProgress({stage:'downloading',completed,total});lastUpdate=Date.now();}
+            if(Date.now()-lastUpdate>=500){onProgress({stage:'downloading',completed,total});lastUpdate=Date.now();}
           }
           chunks.push(decoder.decode());
         }finally{reader.releaseLock();}
@@ -158,12 +154,12 @@ async function requestSessionHistoryPage(
     if(!data||typeof data!=='object'||!('messages' in data)||!Array.isArray(data.messages)||!data.messages.every(isStorableChatMessage))throw new SessionHistoryError('response','Invalid messages array');
     const payload=data as Record<string,unknown>&{messages:NormalizedMessage[]};
     return {messages:payload.messages,historyRevision:typeof payload.historyRevision==='string'?payload.historyRevision:undefined,total:typeof payload.total==='number'?payload.total:payload.messages.length,hasMore:Boolean(payload.hasMore),...('tokenUsage' in payload?{tokenUsage:payload.tokenUsage}:{})};
-  }finally{controller.abort();if(timer)clearTimeout(timer);}
+  }
 }
 
 class SessionHistoryError extends Error {
   readonly detail: unknown;
-  constructor(readonly stage: 'request' | 'response', cause: unknown, readonly code?: string) {
+  constructor(readonly stage: 'request' | 'response', cause: unknown, readonly code?: string, readonly httpStatus?: number) {
     super(`Session history ${stage} failed`);
     this.detail = cause;
   }
@@ -179,9 +175,13 @@ function logHistoryFailure(sessionId: string, operation: string, error: unknown)
  * assistant echo (same trimmed text), so finalized stream rows do not stack
  * on top of the persisted copy before realtime is cleared.
  */
+// Immutable history rows participate in many merges; parse each timestamp once.
+// Check the source stamp too so legacy in-place corrections cannot retain an old key.
+const messageTimes=new WeakMap<NormalizedMessage,{stamp:NormalizedMessage['timestamp'];time:number|null}>();
 function readMessageTime(m: NormalizedMessage): number | null {
-  const time = Date.parse(m.timestamp);
-  return Number.isFinite(time) ? time : null;
+  const cached=messageTimes.get(m);if(cached&&cached.stamp===m.timestamp)return cached.time;
+  const value=Date.parse(m.timestamp),time=Number.isFinite(value)?value:null;
+  messageTimes.set(m,{stamp:m.timestamp,time});return time;
 }
 
 function compareMessagesChronologically(a: NormalizedMessage, b: NormalizedMessage): number {
@@ -217,34 +217,22 @@ function readSortTime(message: NormalizedMessage, replacementFloor: number): num
  * of server + realtime rows. Used to match a realtime row to the correct turn
  * on disk when several turns share identical assistant text.
  */
-function getUserTurnOrdinalBefore(
-  message: NormalizedMessage,
-  serverMessages: NormalizedMessage[],
-  realtimeMessages: NormalizedMessage[],
-): number {
-  const messageTime = readMessageTime(message);
-  let userCount = 0;
-
-  for (const candidate of [...serverMessages, ...realtimeMessages].sort(compareMessagesChronologically)) {
-    if (candidate.id === message.id) {
-      break;
+// Reconciliation asks this for every live assistant row. Sorting the entire
+// transcript separately per row made large-session snapshot refreshes quadratic.
+const turnOrdinals=new WeakMap<NormalizedMessage[],WeakMap<NormalizedMessage[],Map<string,number>>>();
+function getUserTurnOrdinalBefore(message:NormalizedMessage,serverMessages:NormalizedMessage[],realtimeMessages:NormalizedMessage[]):number {
+  let sources=turnOrdinals.get(serverMessages);
+  if(!sources){sources=new WeakMap();turnOrdinals.set(serverMessages,sources);}
+  let index=sources.get(realtimeMessages);
+  if(!index){
+    index=new Map();let users=0;
+    for(const row of [...serverMessages,...realtimeMessages].sort(compareMessagesChronologically)){
+      if(!index.has(row.id))index.set(row.id,Math.max(0,users-1));
+      if(row.kind==='text'&&row.role==='user')users++;
     }
-
-    const candidateTime = readMessageTime(candidate);
-    if (
-      messageTime !== null
-      && candidateTime !== null
-      && candidateTime > messageTime
-    ) {
-      break;
-    }
-
-    if (candidate.kind === 'text' && candidate.role === 'user') {
-      userCount++;
-    }
+    sources.set(realtimeMessages,index);
   }
-
-  return Math.max(0, userCount - 1);
+  return index.get(message.id)??0;
 }
 
 function findServerTurnRangeByOrdinal(
@@ -349,15 +337,19 @@ function dedupeAdjacentAssistantEchoes(merged: NormalizedMessage[]): NormalizedM
  * flashes the empty "Continue your conversation" state.
  */
 // Weak keys release the coverage index with the immutable server snapshot.
-const toolCoverage = new WeakMap<NormalizedMessage[], Set<string>>();
+const toolCoverage = new WeakMap<NormalizedMessage[], { ids: Set<string>; ranges: Array<{ start: number; end: number }> }>();
 function historyOwnsTool(server: NormalizedMessage[], message: NormalizedMessage): boolean {
   if (message.kind !== 'tool_use' && message.kind !== 'tool_result' && !message.parentToolUseId) return false;
-  let ids=toolCoverage.get(server);
-  if(!ids){ids=new Set(server.flatMap(row=>row.historyToolGroup?.toolIds??[]));toolCoverage.set(server,ids);}
-  if((message.toolId&&ids.has(message.toolId))||(message.parentToolUseId&&ids.has(message.parentToolUseId)))return true;
-  // Compatibility with earlier outlines that provided ranges rather than identities.
+  let coverage=toolCoverage.get(server);
+  if(!coverage){
+    coverage={ids:new Set(server.flatMap(row=>row.historyToolGroup?.toolIds??[])),ranges:server.flatMap(row=>row.historyToolGroup&&!row.historyToolGroup.toolIds?[{start:Date.parse(row.timestamp),end:Date.parse(row.historyToolGroup.endTimestamp)}]:[])};
+    toolCoverage.set(server,coverage);
+  }
+  if((message.toolId&&coverage.ids.has(message.toolId))||(message.parentToolUseId&&coverage.ids.has(message.parentToolUseId)))return true;
+  // Legacy ranges are indexed once; modern outlines need no full-history scan.
+  if(!coverage.ranges.length)return false;
   const time=Date.parse(message.timestamp);
-  return server.some(row=>row.historyToolGroup&&!row.historyToolGroup.toolIds&&time>=Date.parse(row.timestamp)&&time<=Date.parse(row.historyToolGroup.endTimestamp));
+  return coverage.ranges.some(range=>time>=range.start&&time<=range.end);
 }
 
 function pruneRealtimeSupersededByServer(
@@ -624,8 +616,12 @@ async function refreshLatestSlotFromServer(
     return { applied: false, changed, deferred: false };
   }
 
+  if (!canRequest()) return { applied: false, changed: false, deferred: true };
+  const equivalent = await equalOutlineRows(slot.serverMessages, nextServerMessages);
+  if (!canRequest()) return { applied: false, changed: false, deferred: true };
+  discardObsoleteRestoredLiveRows(slot, latestPage.historyRevision);
   slot.historyRevision = latestPage.historyRevision;
-  slot.serverMessages = nextServerMessages;
+  slot.serverMessages = equivalent ? slot.serverMessages : nextServerMessages;
   slot.total = latestPage.total;
   slot.offset = nextServerMessages.length;
   slot.hasMore = nextHasMore;
@@ -645,6 +641,12 @@ const STALE_THRESHOLD_MS = 30_000;
 
 const MAX_REALTIME_MESSAGES = 500;
 
+function discardObsoleteRestoredLiveRows(slot: SessionSlot, revision?: string): void {
+  if (!revision || revision === slot.historyRevision || !slot._restoredRealtimeIds?.size) return;
+  slot.realtimeMessages = slot.realtimeMessages.filter(row => !slot._restoredRealtimeIds!.has(row.id));
+  slot._restoredRealtimeIds.clear();
+}
+
 // ─── Hook ────────────────────────────────────────────────────────────────────
 
 function sessionCacheKey(sessionId: string): string {
@@ -655,8 +657,23 @@ export function useSessionStore() {
   const account = useOptionalAuth()?.user?.id ?? null;
   // Each account owns a separate cache. In-flight reads from a previous account
   // retain only their abandoned map and cannot populate the newly visible store.
-  const cache = useMemo(() => ({ account, slots: new Map<string, SessionSlot>() }), [account]);
+  const cache = useMemo(() => ({ account, slots: new Map<string, SessionSlot>(), writes: new Map<string, ReturnType<typeof setTimeout>>(), listeners: new Map<string, Set<() => void>>(), revisions: new Map<string, number>() }), [account]);
   const store = cache.slots;
+  const subscribeSession = useCallback((id: string, listener: () => void) => {
+    const key = sessionCacheKey(id);
+    const listeners = cache.listeners.get(key) ?? new Set<() => void>();
+    listeners.add(listener); cache.listeners.set(key, listeners);
+    return () => { listeners.delete(listener); if (!listeners.size) cache.listeners.delete(key); };
+  }, [cache]);
+  const getSessionRevision = useCallback((id: string) => cache.revisions.get(sessionCacheKey(id)) ?? 0, [cache]);
+
+  const persistentKey = useCallback((sessionId: string) => account === null ? null : JSON.stringify([String(account), sessionCacheKey(sessionId)]), [account]);
+  const forgetPersistent = useCallback((sessionId: string, slot: SessionSlot) => {
+    slot._cacheEpoch++;
+    const key = sessionCacheKey(sessionId);
+    clearTimeout(cache.writes.get(key)); cache.writes.delete(key);
+    void deleteSessionOutline(persistentKey(sessionId));
+  }, [cache, persistentKey]);
   const activeSessionIdRef = useRef<string | null>(null);
   // A stable reader lets the workspace invalidate its memoized chat child
   // when the shared cache changes, without replacing the store API object.
@@ -672,6 +689,23 @@ export function useSessionStore() {
   const notify = useCallback((sessionId: string) => {
     revisionRef.current += 1;
     const slot = store.get(sessionCacheKey(sessionId));
+    // Throttle snapshots, not token events. IndexedDB writes never block message acknowledgement.
+    const key = sessionCacheKey(sessionId);
+    const diskKey = persistentKey(sessionId);
+    cache.revisions.set(key, (cache.revisions.get(key) ?? 0) + 1);
+    for (const listener of cache.listeners.get(key) ?? []) listener();
+
+    if (slot && (slot.fetchedAt || slot.realtimeMessages.length) && diskKey && !cache.writes.has(key)) {
+      cache.writes.set(key, setTimeout(() => {
+        cache.writes.delete(key);
+        if (store.get(key) !== slot || (!slot.fetchedAt && !slot.realtimeMessages.length)) return;
+        void writeSessionOutline(diskKey, {
+          serverMessages: slot.serverMessages, realtimeMessages: slot.realtimeMessages,
+          fetchedAt: slot.fetchedAt, total: slot.total, hasMore: slot.hasMore, offset: slot.offset,
+          historyRevision: slot.historyRevision, tokenUsage: slot.tokenUsage, hubSync: slot.hubSync,
+        });
+      }, 1000));
+    }
     if (slot && slot.merged.length && !inputStatusSources.current.has(slot.merged)) {
       inputStatusSources.current.add(slot.merged);
       const questions = normalizedToChatMessages(slot.merged).flatMap(message => Array.isArray(message.codexQuestions)
@@ -683,7 +717,7 @@ export function useSessionStore() {
     if (sessionId === activeSessionIdRef.current) {
       setTick(n => n + 1);
     }
-  }, [store]);
+  }, [store, cache, persistentKey]);
 
   const setActiveSession = useCallback((sessionId: string | null, releasingSessionId?:string) => {
     if(!sessionId && releasingSessionId && activeSessionIdRef.current!==releasingSessionId)return;
@@ -698,11 +732,11 @@ export function useSessionStore() {
       // ceiling. Never evict an active stream or a slot with pending live data.
       if(store.size>64){for(const [oldKey,slot] of store){
         if(store.size<=64)break;
-        if(oldKey!==key&&oldKey!==sessionCacheKey(activeSessionIdRef.current??'')&&slot.status==='idle'&&!slot.realtimeMessages.length)store.delete(oldKey);
+        if(oldKey!==key&&!cache.listeners.get(oldKey)?.size&&!cache.writes.has(oldKey)&&oldKey!==sessionCacheKey(activeSessionIdRef.current??'')&&slot.status==='idle'&&!slot.realtimeMessages.length)store.delete(oldKey);
       }}
     }
     return store.get(key)!;
-  }, [store]);
+  }, [store, cache]);
 
   /**
    * Fetch messages from the provider sessions endpoint and populate serverMessages.
@@ -716,31 +750,65 @@ export function useSessionStore() {
       limit?: number | null;
       offset?: number;
       canRequest?: CanRequestHistory;
+      /** Retry without replacing cached content/error feedback with a loading state. */
+      background?: boolean;
     } = {},
   ) => {
     const slot = getSlot(sessionId);
-    slot.status = 'loading';
+    if (!opts.background) slot.status = slot.fetchedAt ? 'idle' : slot.merged.length ? 'streaming' : 'loading';
     slot.historyProgress={stage:'reading'};
     notify(sessionId);
 
     return enqueueHistoryMutation(slot, async () => {
-      const { canRequest = () => true, ...requestOptions } = opts;
+      const { canRequest = () => true, background: _background, ...requestOptions } = opts;
       if (!canRequest()) {
         slot.status = 'idle';
+        slot.historyProgress = undefined;
         notify(sessionId);
         return null;
       }
 
       try {
-        const data = await requestSessionHistoryPage(sessionId, requestOptions, 'outline',progress=>{
-          if(store.get(sessionCacheKey(sessionId))===slot&&canRequest()){slot.historyProgress=progress;notify(sessionId);}
-        });
-        if(store.get(sessionCacheKey(sessionId)) !== slot || !canRequest()) {
+        const epoch = slot._cacheEpoch;
+        let validated = false;
+        const diskRead = !slot.fetchedAt ? readSessionOutline(persistentKey(sessionId)).then(saved => {
+          if (!saved || validated || slot.fetchedAt || epoch !== slot._cacheEpoch
+            || store.get(sessionCacheKey(sessionId)) !== slot || !canRequest()) return;
+          slot.serverMessages = saved.serverMessages;
+          const liveIds = new Set(slot.realtimeMessages.map(row => row.id));
+          const restored = saved.realtimeMessages.filter(row => !liveIds.has(row.id));
+          slot._restoredRealtimeIds = new Set(restored.map(row => row.id));
+          slot.realtimeMessages = [...restored, ...slot.realtimeMessages];
+          slot.total = saved.total; slot.offset = saved.offset; slot.hasMore = saved.hasMore;
+          slot.fetchedAt = saved.fetchedAt || 1; slot.historyRevision = saved.historyRevision; slot.hubSync = saved.hubSync;
+          if (saved.tokenUsage !== undefined) slot.tokenUsage = saved.tokenUsage;
+          if (slot.status !== 'error') slot.status = 'idle';
+          recomputeMergedIfNeeded(slot); notify(sessionId);
+        }) : Promise.resolve();
+        // Background startup uses a fast local snapshot for conditional validation.
+        // A stalled IndexedDB must never prevent a network request or foreground view.
+        if (opts.background) await Promise.race([diskRead, new Promise<void>(resolve => setTimeout(resolve, 100))]);
+        if (!canRequest() || epoch !== slot._cacheEpoch) return null;
+        const cached = slot.historyRevision && !slot.hasMore ? {
+          messages: slot.serverMessages, historyRevision: slot.historyRevision,
+          total: slot.total, hasMore: slot.hasMore, tokenUsage: slot.tokenUsage,
+        } : undefined;
+        const data = await requestSessionHistoryPage(sessionId, requestOptions, 'outline', progress => {
+          if (store.get(sessionCacheKey(sessionId)) === slot && canRequest()) {
+            slot.historyProgress = progress;
+            if (slot.status === 'loading') notify(sessionId);
+          }
+        }, cached);
+        validated = true;
+        if(store.get(sessionCacheKey(sessionId)) !== slot || !canRequest() || epoch !== slot._cacheEpoch) {
           if(store.get(sessionCacheKey(sessionId))===slot){slot.status='idle';slot.historyProgress=undefined;notify(sessionId);}
           return null;
         }
+        const equivalent = await equalOutlineRows(slot.serverMessages, data.messages);
+        if (epoch !== slot._cacheEpoch || !canRequest()) { slot.status = 'idle'; notify(sessionId); return null; }
+        discardObsoleteRestoredLiveRows(slot, data.historyRevision);
         slot.historyRevision = data.historyRevision;
-        slot.serverMessages = data.messages;
+        slot.serverMessages = equivalent ? slot.serverMessages : data.messages;
         slot.total = data.total;
         slot.hasMore = data.hasMore;
         slot.offset = (requestOptions.offset ?? 0) + data.messages.length;
@@ -761,6 +829,11 @@ export function useSessionStore() {
         return slot;
       } catch (error) {
         logHistoryFailure(sessionId, 'fetch', error);
+        if (error instanceof SessionHistoryError && [401, 403, 404, 410].includes(error.httpStatus ?? 0)) {
+          forgetPersistent(sessionId, slot);
+          slot.serverMessages = EMPTY; slot.realtimeMessages = EMPTY; slot.fetchedAt = 0;
+          recomputeMergedIfNeeded(slot);
+        }
         slot.status = 'error';
         slot.historyProgress=undefined;
         slot.historyErrorCode = error instanceof SessionHistoryError ? error.code : undefined;
@@ -768,7 +841,7 @@ export function useSessionStore() {
         return slot;
       }
     });
-  }, [getSlot, notify, store]);
+  }, [getSlot, notify, store, persistentKey, forgetPersistent]);
 
   /**
    * Load older (paginated) messages and prepend to serverMessages.
@@ -855,9 +928,20 @@ export function useSessionStore() {
    * transcript shows the question twice. Runs on every subscribed client, not
    * just the one that made the edit.
    */
+  // Reverted history must not be resurrected by realtime rows or persistent cache hydration.
+  const resetHistory = useCallback((sessionId: string) => {
+    const slot = getSlot(sessionId);
+    forgetPersistent(sessionId, slot);
+    slot.serverMessages = EMPTY; slot.realtimeMessages = EMPTY;
+    slot.total = 0; slot.offset = 0; slot.hasMore = false;
+    slot.fetchedAt = 0; slot.historyRevision = undefined; slot.hubSync = undefined;
+    recomputeMergedIfNeeded(slot); notify(sessionId);
+  }, [getSlot, forgetPersistent, notify]);
+
   const truncateAt = useCallback((sessionId: string, anchorId: string) => {
     const slot = store.get(sessionCacheKey(sessionId));
     if (!slot) return;
+    forgetPersistent(sessionId, slot);
 
     const cutIndex = slot.serverMessages.findIndex(
       (message) => message.transcriptAnchorId === anchorId,
@@ -888,45 +972,58 @@ export function useSessionStore() {
     slot.offset = slot.serverMessages.length;
     recomputeMergedIfNeeded(slot);
     notify(sessionId);
-  }, [notify, store]);
+  }, [notify, store, forgetPersistent]);
 
-  const appendRealtime = useCallback((sessionId: string, msg: NormalizedMessage) => {
-    if (!isStorableChatMessage(msg)) {
-      const row = msg && typeof msg === 'object' ? msg as unknown as Record<string, unknown> : {};
-      console.warn('[SessionStore] Ignored invalid realtime message', {
-        kind: row.kind,
-        sessionId,
-        missingId: typeof row.id !== 'string' || row.id.length === 0,
-      });
-      return;
-    }
+  // Replay pages commit once so background catch-up cannot re-sort a large transcript per event.
+  const appendRealtimeBatch = useCallback((sessionId: string, messages: NormalizedMessage[], options: { durable?: boolean } = {}) => {
     const slot = getSlot(sessionId);
-    const normalizedMessage =
-      msg.sessionId === sessionId
-        ? msg
-        : { ...msg, sessionId };
-    const serverMessages = slot.serverMessages.filter(isStorableChatMessage);
-    const realtimeMessages = slot.realtimeMessages.filter(isStorableChatMessage);
-    // Providers send successive snapshots of a live item with the same id.
-    // Replace its row in place so text and tool progress grow without duplicates.
-    const existingIndex = realtimeMessages.findIndex((message) => message.id === normalizedMessage.id);
-    let updated = [...realtimeMessages];
-    if (existingIndex >= 0) {
-      updated[existingIndex] = {
-        ...normalizedMessage,
-        // A native-anchor update/replay may omit attribution. Keep the exact
-        // accepted row's author unless the server supplies a newer identity.
-        sender: normalizedMessage.sender ?? updated[existingIndex].sender,
-        timestamp: updated[existingIndex].timestamp,
-      };
-    } else {
-      updated.push(normalizedMessage);
+    const validServer=slot.serverMessages.filter(isStorableChatMessage);
+    const serverMessages=validServer.length===slot.serverMessages.length?slot.serverMessages:validServer;
+    const updated = slot.realtimeMessages.filter(isStorableChatMessage);
+    let changed = false;
+    for (const msg of messages) {
+      if (!isStorableChatMessage(msg)) {
+        const row = msg && typeof msg === 'object' ? msg as unknown as Record<string, unknown> : {};
+        console.warn('[SessionStore] Ignored invalid realtime message', {
+          kind: row.kind,
+          sessionId,
+          missingId: typeof row.id !== 'string' || row.id.length === 0,
+        });
+        continue;
+      }
+      slot._restoredRealtimeIds?.delete(msg.id);
+      const normalizedMessage =
+        msg.sessionId === sessionId
+          ? msg
+          : { ...msg, sessionId };
+      const realtimeMessages = updated;
+      // Providers send successive snapshots of a live item with the same id.
+      // Replace its row in place so text and tool progress grow without duplicates.
+      const existingIndex = realtimeMessages.findIndex((message) => message.id === normalizedMessage.id);
+      const previous = existingIndex >= 0 ? realtimeMessages[existingIndex] : undefined;
+      // Hub cursor replay may arrive after a newer direct WebSocket snapshot.
+      // Older event sequences/tool versions must not roll a live item backwards.
+      if (previous && ((previous.runId === normalizedMessage.runId && typeof previous.seq === 'number' && typeof normalizedMessage.seq === 'number' && previous.seq > normalizedMessage.seq)
+        || (previous.historyToolDetail?.revision === normalizedMessage.historyToolDetail?.revision && (previous.historyToolDetail?.version ?? 0) > (normalizedMessage.historyToolDetail?.version ?? 0)))) continue;
+      changed = true;
+      if (existingIndex >= 0) {
+        updated[existingIndex] = {
+          ...normalizedMessage,
+          // A native-anchor update/replay may omit attribution. Keep the exact
+          // accepted row's author unless the server supplies a newer identity.
+          sender: normalizedMessage.sender ?? updated[existingIndex].sender,
+          timestamp: updated[existingIndex].timestamp,
+        };
+      } else {
+        updated.push(normalizedMessage);
+      }
+      if (!options.durable && updated.length > MAX_REALTIME_MESSAGES) {
+        // Keep accepted input visible while a long turn outpaces its REST snapshot.
+        const progressIndex = updated.findIndex(message => !(message.kind === 'text' && message.role === 'user'));
+        updated.splice(progressIndex >= 0 ? progressIndex : 0, 1);
+      }
     }
-    if (updated.length > MAX_REALTIME_MESSAGES) {
-      // Keep accepted input visible while a long turn outpaces its REST snapshot.
-      const progressIndex = updated.findIndex(message => !(message.kind === 'text' && message.role === 'user'));
-      updated.splice(progressIndex >= 0 ? progressIndex : 0, 1);
-    }
+    if (!changed) return;
     // Compute before committing either array: one malformed row cannot leave
     // a partially updated cache that makes every later refresh fail.
     const merged = computeMerged(serverMessages, updated);
@@ -935,8 +1032,13 @@ export function useSessionStore() {
     slot.merged = merged;
     slot._lastServerRef = serverMessages;
     slot._lastRealtimeRef = updated;
+    // Replay/live input is usable before the cold HTTP outline finishes.
+    if (slot.status === 'loading') slot.status = 'streaming';
     notify(sessionId);
   }, [getSlot, notify]);
+  const appendRealtime = useCallback((sessionId: string, message: NormalizedMessage) => {
+    appendRealtimeBatch(sessionId, [message]);
+  }, [appendRealtimeBatch]);
 
   /**
    * Refreshes only the persisted tail and stitches it onto the contiguous
@@ -953,20 +1055,29 @@ export function useSessionStore() {
     const slot = getSlot(sessionId);
 
     return enqueueHistoryMutation(slot, async () => {
+      // Cached content remains visible while HTTP, parsing and reconciliation run.
+      slot.historyProgress = { stage: 'reading' };
+      notify(sessionId);
       try {
+        const epoch = slot._cacheEpoch;
         const result = await refreshLatestSlotFromServer(
           sessionId,
           slot,
           opts.limit ?? SESSION_MESSAGES_PAGE_SIZE,
-          opts.canRequest,
+          () => epoch === slot._cacheEpoch && (opts.canRequest?.() ?? true),
         );
-        const clearedError = slot.status === 'error' || slot.historyErrorCode !== undefined;
         slot.historyErrorCode = undefined;
         if (slot.status === 'error') slot.status = 'idle';
-        if (result.changed || clearedError) notify(sessionId);
+        slot.historyProgress = { stage: 'ready' };
+        notify(sessionId);
         return { slot, ...result };
       } catch (error) {
         logHistoryFailure(sessionId, 'latest refresh', error);
+        if (error instanceof SessionHistoryError && [401, 403, 404, 410].includes(error.httpStatus ?? 0)) {
+          forgetPersistent(sessionId, slot);
+          slot.serverMessages = EMPTY; slot.realtimeMessages = EMPTY; slot.fetchedAt = 0;
+          recomputeMergedIfNeeded(slot);
+        }
         slot.status = 'error';
         slot.historyProgress=undefined;
         slot.historyErrorCode = error instanceof SessionHistoryError ? error.code : undefined;
@@ -974,7 +1085,7 @@ export function useSessionStore() {
         return { slot, applied: false, changed: false, deferred: false };
       }
     });
-  }, [getSlot, notify]);
+  }, [getSlot, notify, forgetPersistent]);
 
   /**
    * Check if a session's data is stale (>30s old).
@@ -1008,6 +1119,7 @@ export function useSessionStore() {
       slot.realtimeMessages = [...slot.realtimeMessages, msg];
     }
     recomputeMergedIfNeeded(slot);
+    if (slot.status === 'loading') slot.status = 'streaming';
     notify(sessionId);
   }, [getSlot, notify]);
 
@@ -1078,13 +1190,41 @@ export function useSessionStore() {
     return store.get(sessionCacheKey(sessionId));
   }, [store]);
 
+  const readHubCheckpoint = useCallback(async (id: string) => {
+    return getSessionSlot(id)?.hubSync ?? readOutlineHubCheckpoint(persistentKey(id));
+  }, [getSessionSlot, persistentKey]);
+  const hydrateHubCache = useCallback(async (id: string) => {
+    const slot = getSlot(id), epoch = slot._cacheEpoch;
+    if (slot.fetchedAt) return;
+    const saved = await readSessionOutline(persistentKey(id));
+    if (!saved || slot.fetchedAt || slot._cacheEpoch !== epoch) return;
+    slot.serverMessages = saved.serverMessages;
+    const live = new Set(slot.realtimeMessages.map(row => row.id));
+    slot.realtimeMessages = [...saved.realtimeMessages.filter(row => !live.has(row.id)), ...slot.realtimeMessages];
+    slot.fetchedAt = saved.fetchedAt || 1; slot.total = saved.total; slot.hasMore = saved.hasMore;
+    slot.offset = saved.offset; slot.historyRevision = saved.historyRevision; slot.hubSync = saved.hubSync;
+    slot.tokenUsage = saved.tokenUsage; recomputeMergedIfNeeded(slot); notify(id);
+  }, [getSlot, persistentKey, notify]);
+  const commitHubCheckpoint = useCallback(async (id: string, checkpoint: HubHistoryCheckpoint) => {
+    const slot = getSlot(id); slot.hubSync = checkpoint;
+    await writeSessionOutline(persistentKey(id), {
+      serverMessages:slot.serverMessages,realtimeMessages:slot.realtimeMessages,
+      fetchedAt:slot.fetchedAt,total:slot.total,hasMore:slot.hasMore,offset:slot.offset,
+      historyRevision:slot.historyRevision,tokenUsage:slot.tokenUsage,hubSync:checkpoint,
+    });
+    notify(id);
+  }, [getSlot, persistentKey, notify]);
+
   return useMemo(() => ({
-    getRevision,
+    readHubCheckpoint, hydrateHubCache, commitHubCheckpoint,
+    isObserved: (id: string) => Boolean(cache.listeners.get(sessionCacheKey(id))?.size),
+    getRevision, subscribeSession, getSessionRevision,
     fetchFullTranscript,
     confirmUserSender,
     fetchFromServer,
     fetchMore,
-    appendRealtime,
+    appendRealtime, appendRealtimeBatch,
+    resetHistory,
     truncateAt,
     refreshLatestFromServer,
     setActiveSession,
@@ -1093,7 +1233,7 @@ export function useSessionStore() {
     finalizeStreaming,
     getMessages,
     getSessionSlot,
-  }), [getRevision, fetchFullTranscript, confirmUserSender, fetchFromServer, fetchMore, appendRealtime, truncateAt, refreshLatestFromServer, setActiveSession, isStale, updateStreaming, finalizeStreaming, getMessages, getSessionSlot]);
+  }), [readHubCheckpoint, hydrateHubCache, commitHubCheckpoint, cache, subscribeSession, getSessionRevision, resetHistory, getRevision, fetchFullTranscript, confirmUserSender, fetchFromServer, fetchMore, appendRealtime, appendRealtimeBatch, truncateAt, refreshLatestFromServer, setActiveSession, isStale, updateStreaming, finalizeStreaming, getMessages, getSessionSlot]);
 }
 
 /** Full store API returned by useSessionStore; chat hooks take it as a parameter. */

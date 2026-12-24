@@ -190,3 +190,22 @@ test('same-thread paginated continuation resolves its compressed predecessor', a
       ['before', 'answer: before', 'after', 'answer: after']);
   });
 });
+
+
+test('revert segments resolve underscore identities before the mutable thread index', async () => {
+  await withRollouts(async root => {
+    const original = await rollout(root, 'original', turn('first', 'original'));
+    const segment = path.join(path.dirname(original), 'rollout-original_segment.jsonl');
+    await writeFile(segment, encode([
+      { type: 'session_meta', payload: { id: 'original', ...await reference('original', original) } },
+      ...turn('second', 'segment'),
+    ]));
+    sessionsDb.createSession('original', 'codex', root, 'original', undefined, undefined, segment);
+    await rollout(root, 'child', turn('third', 'child'), await reference('segment', segment));
+    const provider = new CodexSessionsProvider();
+    const history = await provider.fetchHistory('child');
+    assert.deepEqual(history.messages.map(message => message.content),
+      ['original', 'answer: original', 'segment', 'answer: segment', 'child', 'answer: child']);
+    assert.deepEqual(await provider.resolveEditAnchor('child', 'second'), { found: true, resumeThroughId: 'first' });
+  });
+});

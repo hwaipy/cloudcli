@@ -418,3 +418,24 @@ test('codex app-server forks a real thread at a turn', { concurrency: false }, a
     await rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+
+test('native Revert excludes the following turn, preserving the selected answer and project files', { concurrency: false }, async () => {
+  await withIndexedSession(THREE_TURNS, async ({ sessionId, workspacePath }) => {
+    const original = codexAppServer.revertThread;
+    const calls: unknown[] = [];
+    const untouched = path.join(workspacePath, 'unchanged.txt');
+    await writeFile(untouched, 'current file state');
+    codexAppServer.revertThread = async (...args) => { calls.push(args); return null; };
+    try {
+      await new CodexSessionsProvider().revertSession(sessionId, 'turn-a');
+      assert.deepEqual(calls, [['thread-1', 'turn-b', workspacePath]]);
+      const { readFile } = await import('node:fs/promises');
+      assert.equal(await readFile(untouched, 'utf8'), 'current file state');
+      await assert.rejects(new CodexSessionsProvider().revertSession(sessionId, 'turn-c'), { code: 'REVERT_ANCHOR_INVALID' });
+      await assert.rejects(new CodexSessionsProvider().revertSession(sessionId, 'missing'), { code: 'REVERT_ANCHOR_INVALID' });
+      assert.equal(calls.length, 1);
+      assert.equal(sessionsDb.getSessionById(sessionId)?.provider_session_id, 'thread-1');
+    } finally { codexAppServer.revertThread = original; }
+  });
+});

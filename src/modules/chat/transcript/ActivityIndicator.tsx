@@ -2,12 +2,15 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 
+import { useObservedGoalStatus } from '@/modules/chat/hooks/useObservedGoalStatus';
+import { formatDuration } from '@/shared/utils';
 import { Shimmer } from '@/shared/ui';
 import type { BackgroundTaskSummary, SessionActivity } from '@/shared/types';
 import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils/backgroundTasks';
 
 type ActivityIndicatorProps = {
   activity: SessionActivity | null;
+  sessionId?: string;
 };
 
 const ACTION_KEYS = [
@@ -42,8 +45,9 @@ function describeBackgroundTasks(allTasks: BackgroundTaskSummary[], t: TFunction
  * Rendered by ChatMessagesPane after the newest transcript row. The composer
  * owns the single Stop button while a turn is in flight.
  */
-export default function ActivityIndicator({ activity }: ActivityIndicatorProps) {
+export default function ActivityIndicator({ activity, sessionId }: ActivityIndicatorProps) {
   const { t } = useTranslation('chat');
+  const goalStatus = useObservedGoalStatus(sessionId || '');
   const [renderedActivity, setRenderedActivity] = useState<SessionActivity | null>(activity);
   const [isExiting, setIsExiting] = useState(false);
   const startedAt = renderedActivity?.startedAt ?? null;
@@ -76,21 +80,17 @@ export default function ActivityIndicator({ activity }: ActivityIndicatorProps) 
     return () => clearInterval(timer);
   }, [startedAt]);
 
-  if (!renderedActivity) return null;
+  if (!renderedActivity || goalStatus === 'active') return null;
 
   const isBackground = Boolean(renderedActivity.background);
   const actionWords = ACTION_KEYS.map((key, i) => t(key, { defaultValue: DEFAULT_ACTION_WORDS[i] }));
-  const label = isBackground
+  const label = goalStatus === 'active' ? (isBackground ? 'Goal · 后台工作中' : 'Goal · 运行中') : isBackground
     ? t('claudeStatus.backgroundWork', 'Background work')
     : (renderedActivity.statusText || actionWords[Math.floor(elapsedSeconds / 4) % actionWords.length])
       .replace(/\.+$/, '');
   const detail = isBackground ? describeBackgroundTasks(renderedActivity.tasks ?? [], t) : '';
 
-  const minutes = Math.floor(elapsedSeconds / 60);
-  const seconds = elapsedSeconds % 60;
-  const elapsedLabel = minutes < 1
-    ? t('claudeStatus.elapsed.seconds', { count: seconds, defaultValue: '{{count}}s' })
-    : t('claudeStatus.elapsed.minutesSeconds', { minutes, seconds, defaultValue: '{{minutes}}m {{seconds}}s' });
+  const elapsedLabel = formatDuration(elapsedSeconds * 1000);
   return (
     <div
       className={`px-3 sm:px-0 ${

@@ -143,7 +143,8 @@
     "admin": "Admin",
     "backends": "Backends",
     "about": "About",
-    "usage": "Plan usage"
+    "usage": "Plan usage",
+    "performance": "Performance"
   },
   "users": {
     "title": "Manage other accounts",

@@ -154,3 +154,11 @@ test('getAuthTokenRefreshDelay: an unreadable token schedules nothing', () => {
   assert.equal(getAuthTokenRefreshDelay('not-a-jwt'), null);
   assert.equal(getAuthTokenRefreshDelay(null), null);
 });
+
+test('permanent tokens remain stored without an expiry or recurring refresh timer', () => {
+  const token = makeToken({ iat: 1, userId: 1, username: 'permanent' });
+  assert.equal(isAuthTokenExpired(token), false);
+  assert.equal(getAuthTokenRefreshDelay(token), null);
+  assert.equal(storeAuthToken(token), true);
+  assert.equal(getStoredAuthToken(), token);
+});

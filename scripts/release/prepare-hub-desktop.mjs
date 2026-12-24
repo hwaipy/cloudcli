@@ -31,6 +31,10 @@ const pkg = {
     mac: {
       category: 'public.app-category.developer-tools', icon: 'electron/assets/logo-macos.icns', target: ['dir', 'zip', 'dmg'],
       hardenedRuntime: true,
+      // Locale packs are data, sealed by the enclosing signed framework.
+      // Signing each one separately (including framework symlink aliases)
+      // makes hundreds of unnecessary timestamp requests. Executables remain signed.
+      signIgnore: ['\\.pak$'],
       entitlements: 'electron/hub/entitlements.mac.plist',
       entitlementsInherit: 'electron/hub/entitlements.mac.plist',
       identity: signedMac ? process.env.CSC_NAME : null,

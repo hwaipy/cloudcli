@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
+import { outgoingMessages } from '@/modules/chat/utils/outgoingMessages';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { resetChatDrafts } from '@/shared/chatDrafts';
 import type { ChatMessage, PermissionMode, Project, ProjectSession, SessionActivityMap } from '@/shared/types';
@@ -54,6 +55,7 @@ const dropIfEmpty = (scope: string) => {
 // The drafts endpoints, as the server implements them.
 const fakeServer = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const path = String(url);
+  if (path.endsWith('/api/providers/capabilities')) return json({data:{deliveryProtocolVersion:1}});
   const method = init?.method ?? 'GET';
   const body = init?.body && typeof init.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {};
   const scope = String(body.scope ?? '');
@@ -74,7 +76,7 @@ const fakeServer = async (url: RequestInfo | URL, init?: RequestInit): Promise<R
       }
       const message = body.queuedMessage as StoredQueued;
       const current = server.get(scope) ?? { text: '', queuedMessage: [] };
-      const queuedMessage: StoredQueued = { ...message, id: `queued-${appendRequestCount}` };
+      const queuedMessage: StoredQueued = { ...message, id: message.id || `queued-${appendRequestCount}` };
       const queuedMessages = [...current.queuedMessage, queuedMessage];
       server.set(scope, { ...current, queuedMessage: queuedMessages });
       await appendGate;
@@ -205,6 +207,7 @@ const startSubmit = (view: View) => {
 };
 
 beforeEach(() => {
+  outgoingMessages.dispose();
   server = new Map();
   refuseQueueing = false;
   uploadGate = null;
@@ -218,6 +221,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  outgoingMessages.dispose();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   resetChatDrafts();
@@ -239,7 +243,7 @@ test('reordering queued turns changes the next dispatched message and survives a
   await submit(view, 'A');
   await submit(view, 'B');
   await submit(view, 'C');
-  await act(async () => { await view.result.current.reorderQueuedDraft('queued-3', 'queued-1'); });
+  await act(async () => { await view.result.current.reorderQueuedDraft(view.result.current.queuedDrafts[2].id!, view.result.current.queuedDrafts[0].id!); });
   assert.deepEqual(queuedOnServer().map((message) => message.content), ['C', 'A', 'B']);
   assert.deepEqual(view.result.current.queuedDrafts.map((message) => message.content), ['C', 'A', 'B']);
   assert.equal(dispatcherClaims('session-1')?.content, 'C');
@@ -252,7 +256,7 @@ test('a claimed head during reorder restores the server queue instead of resurre
   const gate = hold();
   reorderGate = gate.gate;
   let pending!: Promise<void>;
-  act(() => { pending = view.result.current.reorderQueuedDraft('queued-2', 'queued-1'); });
+  act(() => { pending = view.result.current.reorderQueuedDraft(view.result.current.queuedDrafts[1].id!, view.result.current.queuedDrafts[0].id!); });
   assert.deepEqual(view.result.current.queuedDrafts.map((message) => message.content), ['B', 'A']);
   assert.equal(dispatcherClaims('session-1')?.content, 'A');
   gate.release();
@@ -293,13 +297,15 @@ test('dispatcher claim removes only the head', async () => {
   assert.deepEqual(queuedOnServer().map((item) => item.content), ['B']);
 });
 
-test('a rejected queued turn goes back into the composer', async () => {
+test('a temporarily rejected queued turn remains visible in the outbox for retry', async () => {
   const { view, errors } = render();
   refuseQueueing = true;
-  await submit(view, 'A');
-  assert.equal(view.result.current.input, 'A');
-  assert.equal(view.result.current.queuedDrafts.length, 0);
-  assert.equal(errors.length, 1);
+  act(() => view.result.current.setInput('A'));
+  act(() => { void view.result.current.handleSubmit({preventDefault(){}} as never); });
+  await waitFor(() => assert.equal(view.result.current.pendingOutgoingQueuedDrafts[0]?.delivery?.status, 'retrying'));
+  assert.equal(view.result.current.input, '');
+  assert.equal(view.result.current.pendingOutgoingQueuedDrafts[0]?.content, 'A');
+  assert.equal(errors.length, 0);
 });
 
 test('session switch restores its independent queue', async () => {

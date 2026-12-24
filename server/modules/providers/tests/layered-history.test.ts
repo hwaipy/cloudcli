@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, appendFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, appendFile, mkdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -139,4 +139,33 @@ test('runtime-liveness invalidation rebuilds an outline even when JSONL has not 
     const second = await service.outline('one');
     assert.equal(loads, 2);
     assert.notEqual(first.historyRevision, second.historyRevision);
+}));
+
+
+test('outline resolves native underscore segments even when the thread index points forward', async () => fixture(async ({ root, service }) => {
+    const originalId = '01900000-0000-7000-8000-000000000001';
+    const segmentId = '01900000-0000-7000-8000-000000000002';
+    const directory = path.join(root, '.codex', 'sessions', '2026', '11', '27');
+    await mkdir(directory, { recursive: true });
+    const original = path.join(directory, `rollout-${originalId}.jsonl`);
+    const segment = path.join(directory, `rollout-${originalId}_${segmentId}.jsonl`);
+    const child = path.join(directory, 'child.jsonl');
+    await writeFile(original, JSON.stringify({ type: 'session_meta', payload: {} }) + '\n');
+    await writeFile(segment, JSON.stringify({ type: 'session_meta', payload: { history_base: { thread_id: originalId } } }) + '\n');
+    await writeFile(child, JSON.stringify({ type: 'session_meta', payload: { history_base: { thread_id: segmentId } } }) + '\n');
+    sessionsDb.getSessionById = (() => ({ jsonl_path: child, provider: 'codex' })) as never;
+    sessionsDb.getSessionByProviderSessionId = (() => ({ jsonl_path: segment })) as never;
+    assert.equal((await service.outline('one')).messages[0].content, 'Full reply');
+}));
+
+test('conditional snapshot validation returns no outline and detects source mutations', async () => fixture(async ({ source, service, loads }) => {
+    const original = await service.outline('one');
+    assert.equal(await service.matchesRevision('one', original.historyRevision!), true);
+    assert.equal(loads(), 1);
+    await appendFile(source, '{}\n');
+    assert.equal(await service.matchesRevision('one', original.historyRevision!), false);
+    const next = await service.outline('one');
+    assert.equal(await service.matchesRevision('one', next.historyRevision!), true);
+    assert.equal(await service.matchesRevision('one', 'invalid'), false);
+    assert.equal(loads(), 2);
 }));

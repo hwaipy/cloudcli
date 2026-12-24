@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { BrainIcon, ChevronDownIcon } from 'lucide-react';
 
-import { cn } from '@/shared/utils';
+import { cn, formatDuration } from '@/shared/utils';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger, Shimmer } from '@/shared/ui';
 
 /* ─── Context ────────────────────────────────────────────────────── */
@@ -136,7 +136,7 @@ const defaultGetThinkingMessage = (isStreaming: boolean, duration?: number): Rea
   if (duration === undefined) {
     return <p>Thought for a few seconds</p>;
   }
-  return <p>Thought for {duration} seconds</p>;
+  return <p>Thought for {formatDuration(duration * 1000)}</p>;
 };
 
 /** Toggle of Reasoning, used by MessageComponent. */

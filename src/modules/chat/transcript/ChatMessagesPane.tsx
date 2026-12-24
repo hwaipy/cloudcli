@@ -1,25 +1,26 @@
 import type { Dispatch, RefObject, SetStateAction } from 'react';
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { memo, useContext, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { WorkspaceStartupContext } from '@/shared/context/WorkspaceStartupContext';
 import { SessionHistoryLoading } from '@/modules/chat/transcript/SessionHistoryLoading';
 import { TurnNavigator } from '@/modules/chat/transcript/TurnNavigator';
 import { MessageSendAnimationProvider } from '@/modules/chat/context/MessageSendAnimationProvider';
 import { useLazyRowObserver } from '@/modules/chat/hooks/useLazyRowObserver';
 import ActivityIndicator from '@/modules/chat/transcript/ActivityIndicator';
 import { BackgroundTasksStrip } from '@/modules/chat/transcript/BackgroundTasksStrip';
-import ChatExportMenu from '@/modules/chat/transcript/ChatExportMenu';
 import LazyMessageRow from '@/modules/chat/transcript/LazyMessageRow';
 import LoadAllMessagesOverlay from '@/modules/chat/transcript/LoadAllMessagesOverlay';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import ProviderSelectionEmptyState from '@/modules/chat/transcript/ProviderSelectionEmptyState';
 import QueuedMessagesList from '@/modules/chat/transcript/QueuedMessagesList';
 import ToolGroupContainer from '@/modules/chat/transcript/ToolGroupContainer';
+import { TranscriptSelectionQuote } from '@/modules/chat/transcript/TranscriptSelectionQuote';
 import { foldCodexUpdates } from '@/modules/chat/utils/codexUpdates';
 import { getIntrinsicMessageKey } from '@/modules/chat/utils/messageKeys';
 import { withRoundForkAnchors } from '@/modules/chat/utils/roundForkAnchors';
 import { groupConsecutiveTools, isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
-import type { BackgroundTaskSummary, ChatMessage, LLMProvider, Project, ProjectSession, ProviderModelActions, ProviderModelsDefinition, QueuedDraft, SessionActivity, SessionHistoryProgress } from '@/shared/types';
+import type { BackgroundTaskSummary, ChatMessage, LLMProvider, Project, ProjectSession, QueuedDraft, SessionActivity, SessionHistoryProgress } from '@/shared/types';
 
 /**
  * How many of the newest rows mount with real content on the first commit,
@@ -27,6 +28,8 @@ import type { BackgroundTaskSummary, ChatMessage, LLMProvider, Project, ProjectS
  * near the viewport. Covers a bit more than one screen of typical rows.
  */
 const INITIAL_MOUNTED_TAIL_ROWS = 30;
+// Keep cold Markdown/tool subtrees bounded even when every round is cached.
+const EAGER_TRANSCRIPT_ROW_LIMIT = 200;
 
 type ChatMessagesPaneProps = {
   scrollContainerRef: RefObject<HTMLDivElement>;
@@ -47,13 +50,6 @@ type ChatMessagesPaneProps = {
   selectedSession: ProjectSession | null;
   currentSessionId: string | null;
   provider: LLMProvider;
-  setProvider: (provider: LLMProvider) => void;
-  textareaRef: RefObject<HTMLTextAreaElement>;
-  providerModels: Record<LLMProvider, string>;
-  setProviderModel: (provider: LLMProvider, model: string) => void;
-  providerModelCatalog: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
-  providerModelActions: ProviderModelActions;
-  providerModelsLoading: boolean;
   tasksEnabled: boolean;
   isTaskMasterInstalled: boolean | null;
   onShowAllTasks?: (() => void) | null;
@@ -90,6 +86,12 @@ type ChatMessagesPaneProps = {
   onEditMessage?: (message: ChatMessage) => void;
   /** Branches the conversation into a new session ending at a message. */
   onForkFromMessage?: (message: ChatMessage) => void;
+  /** Adds selected transcript text as a composer attachment without sending it. */
+  onQuoteSelection?: (text: string) => void;
+  /** Opens an independent side conversation with selected context. */
+  onSideChatSelection?: (text: string) => void;
+  /** Deletes later Codex turns without changing files. */
+  onRevertFromMessage?: (message: ChatMessage) => void;
   /** Fetches the whole transcript for an export, which otherwise only sees the loaded page. */
   onLoadFullTranscript?: () => Promise<ChatMessage[]>;
 };
@@ -133,13 +135,6 @@ function ChatMessagesPane({
   selectedSession,
   currentSessionId,
   provider,
-  setProvider,
-  textareaRef,
-  providerModels,
-  setProviderModel,
-  providerModelCatalog,
-  providerModelActions,
-  providerModelsLoading,
   tasksEnabled,
   isTaskMasterInstalled,
   onShowAllTasks,
@@ -168,7 +163,9 @@ function ChatMessagesPane({
   createDiff,
   onEditMessage,
   onForkFromMessage,
-  onLoadFullTranscript,
+  onQuoteSelection,
+  onSideChatSelection,
+  onRevertFromMessage,
   onFileOpen,
   showRawParameters,
   showThinking,
@@ -205,14 +202,17 @@ function ChatMessagesPane({
     const observer=new ResizeObserver(entries=>{const width=entries[0]?.contentRect.width;if(width>0)setRowWidth(width);});
     observer.observe(content);return()=>observer.disconnect();
   },[stableLayout,loadingHistory,scrollContainerRef,selectedSession?.id,currentSessionId]);
+  const roundRunning = Boolean(activity && !activity.background);
   const displayMessages = useMemo(
-    () => loadingHistory ? [] : foldCodexUpdates(withRoundForkAnchors(visibleMessages, provider, Boolean(activity && !activity.background)), provider),
-    [visibleMessages, provider, activity, loadingHistory],
+    () => loadingHistory ? [] : foldCodexUpdates(withRoundForkAnchors(visibleMessages, provider, roundRunning), provider),
+    [visibleMessages, provider, roundRunning, loadingHistory],
   );
   const groupedVisibleMessages = useMemo(
     () => groupConsecutiveTools(displayMessages, Boolean(showThinking)),
     [displayMessages, showThinking],
   );
+
+  const windowColdRows = groupedVisibleMessages.length > EAGER_TRANSCRIPT_ROW_LIMIT;
 
   // Stable, deterministic keys for the messages rendered this pass.
   //
@@ -249,6 +249,7 @@ function ChatMessagesPane({
   return (
     <MessageSendAnimationProvider scope={selectedSession?.id || currentSessionId || null}>
     <div className="relative flex min-h-0 flex-1">
+    {onQuoteSelection && <TranscriptSelectionQuote key={selectedSession?.id || currentSessionId || 'new'} containerRef={scrollContainerRef} onQuote={onQuoteSelection} onSideChat={onSideChatSelection} />}
     <div
       ref={scrollContainerRef}
       data-stable-layout={stableLayout?'true':undefined}
@@ -274,16 +275,6 @@ function ChatMessagesPane({
               onLoadAll={loadAllMessages}
             />
           </div>
-          <div className="pointer-events-auto">
-            <ChatExportMenu
-              messages={chatMessages}
-              sessionTitle={selectedSession?.summary || selectedSession?.title}
-              provider={provider}
-              selectedProject={selectedProject}
-              createDiff={createDiff}
-              onLoadFullTranscript={onLoadFullTranscript}
-            />
-          </div>
         </div>
       )}
       <div data-transcript-content className="mx-auto w-full max-w-[54.25rem] space-y-3 pl-4 pr-8 sm:space-y-4 sm:pl-4 sm:pr-8">
@@ -303,18 +294,10 @@ function ChatMessagesPane({
           </button>
         </div>
       )}
-      {sessionHistoryStatus === 'error' ? null : chatMessages.length === 0 ? (activity || queuedDrafts.length > 0 ? null : (
+      {chatMessages.length === 0 ? (sessionHistoryStatus === 'error' || activity || queuedDrafts.length > 0 ? null : (
         <ProviderSelectionEmptyState
           selectedSession={selectedSession}
           currentSessionId={currentSessionId}
-          provider={provider}
-          setProvider={setProvider}
-          textareaRef={textareaRef}
-          providerModels={providerModels}
-          setProviderModel={setProviderModel}
-          providerModelCatalog={providerModelCatalog}
-          providerModelActions={providerModelActions}
-          providerModelsLoading={providerModelsLoading}
           tasksEnabled={tasksEnabled}
           isTaskMasterInstalled={isTaskMasterInstalled}
           onShowAllTasks={onShowAllTasks}
@@ -386,7 +369,7 @@ function ChatMessagesPane({
                 return (
                   <LazyMessageRow
                     key={`tool-group-${getMessageKey(item.messages[0])}`}
-                    lazyRows={stableLayout?null:lazyRows}
+                    lazyRows={stableLayout && !windowColdRows ? null : lazyRows}
                     timestamp={item.timestamp}
                     initiallyNearViewport={initiallyNearViewport}
                   >
@@ -412,6 +395,7 @@ function ChatMessagesPane({
                 <LazyMessageRow
                   key={getMessageKey(item)}
                   stableLayout={stableLayout}
+                  allowEstimatedHeight={windowColdRows}
                   rowWidth={rowWidth}
                   geometryKey={canReuseProseGeometry(item) ? item : undefined}
                   navigationKey={item.type === 'user' ? getMessageKey(item) : undefined}
@@ -430,6 +414,9 @@ function ChatMessagesPane({
                     provider={provider}
                     onEditMessage={onEditMessage}
                     onForkFromMessage={onForkFromMessage}
+                    onQuoteSelection={onQuoteSelection}
+                    onSideChatSelection={onSideChatSelection}
+                    onRevertFromMessage={onRevertFromMessage}
                   />
                 </LazyMessageRow>
               );
@@ -440,6 +427,7 @@ function ChatMessagesPane({
       <ActivityIndicator
         key={selectedSession?.id || currentSessionId || 'new-session'}
         activity={activity}
+        sessionId={selectedSession?.id || currentSessionId || undefined}
       />
       <QueuedMessagesList
         queuedDrafts={queuedDrafts}
@@ -463,12 +451,23 @@ const MemoChatMessagesPane = memo(ChatMessagesPane);
 /** ChatInterface defers a new transcript mount so navigation and the loading indicator can paint first. */
 function ResponsiveChatMessagesPane(props: ChatMessagesPaneProps) {
   const sessionId=props.selectedSession?.id || props.currentSessionId || null;
-  const loading=props.isLoadingSessionMessages || props.sessionHistoryStatus==='loading';
+  // A running/replayed transcript can paint while its older outline is still
+  // downloading. Keep the initial navigation paint barrier, but never hide
+  // usable live rows behind a request that may outlast the current turn.
+  const hasAvailableLiveContent = props.visibleMessages.length > 0
+    && Boolean(props.activity || props.sessionHistoryStatus === 'streaming' || props.visibleMessages.some(message => message.delivery))
+    || props.queuedDrafts.some(draft => draft.delivery);
+  const loading=(props.isLoadingSessionMessages || props.sessionHistoryStatus==='loading') && !hasAvailableLiveContent;
   // Only session/readiness transitions defer a mount; streaming updates keep their existing rows.
   const target=useMemo(()=>({sessionId,loading}),[sessionId,loading]);
   const prepared=useDeferredValue(target);
   const pending=prepared!==target;
-  return <MemoChatMessagesPane {...props} isLoadingSessionMessages={props.isLoadingSessionMessages || pending}
+  const reportStartupReady = useContext(WorkspaceStartupContext);
+  useLayoutEffect(() => {
+    reportStartupReady?.(sessionId, !loading && !pending);
+  }, [reportStartupReady, sessionId, loading, pending]);
+  return <MemoChatMessagesPane {...props} isLoadingSessionMessages={loading || pending}
+    sessionHistoryStatus={hasAvailableLiveContent && props.sessionHistoryStatus === 'loading' ? 'streaming' : props.sessionHistoryStatus}
     historyProgress={pending && !loading ? {stage:'rendering'} : props.historyProgress} />;
 }
 

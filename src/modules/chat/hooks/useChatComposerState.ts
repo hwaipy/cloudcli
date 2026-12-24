@@ -1,21 +1,26 @@
-import { useLayoutEffect, useCallback, useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ClipboardEvent, Dispatch, FormEvent, KeyboardEvent, MouseEvent, SetStateAction, TouchEvent } from 'react';
 import { useDropzone } from 'react-dropzone';
+import type { FileRejection } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
 
-import { claimChatSendResult, getHubResourceBackend } from '@/shared/utils';
+import { useOutgoingMessages } from '@/modules/chat/hooks/useOutgoingMessages';
+import { bindOutgoingTransport, enqueueOutgoingMessage, outgoingAccount, outgoingMessages } from '@/modules/chat/utils/outgoingMessages';
+import { uploadAttachmentFiles, claimChatSendResult, getHubResourceBackend } from '@/shared/utils';
 import { useOptionalAuth } from '@/modules/auth';
 import { rememberMessageSendOrigin } from '@/modules/chat/context/MessageSendAnimationContext';
 import { useFileMentions } from '@/modules/chat/hooks/useFileMentions';
 import { useInputHistory } from '@/modules/chat/hooks/useInputHistory';
 import { useSlashCommands } from '@/modules/chat/hooks/useSlashCommands';
 import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils/backgroundTasks';
+import { executeCodexGoalCommand } from '@/modules/chat/utils/codexGoalCommand';
 import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
 import { grantClaudeToolPermission } from '@/modules/chat/utils/chatPermissions';
-import { api } from '@/shared/api';
+import { api, ApiRequestError, readApiErrorMessage } from '@/shared/api';
 import { appendQueuedMessage, clearQueuedMessage, hydrateChatDrafts, readDraftText, readQueuedMessages, reorderQueuedMessages, subscribeToChatDrafts, writeDraftText } from '@/shared/chatDrafts';
 import { PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
-import type { BackgroundSendChoice, BackgroundSendPrompt, ChatAttachment, ChatMessage, CommandModalPayload, CostCommandData, HelpCommandData, LLMProvider, MarkSessionProcessing, ModelCommandData, PendingPermissionRequest, PermissionMode, Project, ProjectSession, QueuedDraft, QueuedSendOptions, ServerEvent, SessionActivityMap, SessionEstablishedContext, SlashCommand, StatusCommandData } from '@/shared/types';
+import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
+import type { OutgoingMessage, BackgroundSendChoice, BackgroundSendPrompt, ChatAttachment, ChatMessage, CommandModalPayload, CostCommandData, HelpCommandData, LLMProvider, MarkSessionProcessing, ModelCommandData, PendingPermissionRequest, PermissionMode, Project, ProjectSession, QueuedDraft, QueuedSendOptions, ServerEvent, SessionActivityMap, SessionEstablishedContext, SlashCommand, StatusCommandData } from '@/shared/types';
 import { readUserPreference } from '@/shared/userSettings';
 
 type UseChatComposerStateArgs = {
@@ -32,6 +37,8 @@ type UseChatComposerStateArgs = {
   currentProviderModel: string;
   /** Blocks a new conversation until its host has confirmed the selected model. */
   canStartNewSession?: boolean;
+  /** Metadata loading/error keeps editing available but blocks every send entry point. */
+  canSendMessages?: boolean;
   currentProviderEffort: string;
   isLoading: boolean;
   processingSessions?: SessionActivityMap;
@@ -132,29 +139,6 @@ const isImageAttachment = (attachment: ChatAttachment) => {
   return /\.(gif|jpe?g|png|svg|webp)$/i.test(attachment.path || attachment.name || '');
 };
 
-const uploadAttachmentFiles = async (files: File[], backendId?: string): Promise<unknown[]> => {
-  if (files.length === 0) {
-    return [];
-  }
-
-  const formData = new FormData();
-  files.forEach((file) => {
-    formData.append('files', file);
-  });
-
-  const response = await api.assets.uploadFiles(formData, backendId);
-
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(body?.error || 'Failed to upload files');
-  }
-
-  const result = await response.json();
-  if (!Array.isArray(result.attachments) || result.attachments.length !== files.length) {
-    throw new Error('File upload returned an incomplete result');
-  }
-  return result.attachments;
-};
 
 
 const restoreQueuedDrafts = (sessionKey: string): QueuedDraft[] => (
@@ -206,6 +190,7 @@ export function useChatComposerState({
   resolvePermissionModeForProvider,
   currentProviderModel,
   canStartNewSession = true,
+  canSendMessages = true,
   currentProviderEffort,
   isLoading,
   processingSessions,
@@ -226,10 +211,18 @@ export function useChatComposerState({
   setPendingPermissionRequests,
 }: UseChatComposerStateArgs) {
   const { t } = useTranslation('chat');
+  const { isMobile, hasTouchInput } = useDeviceSettings({ trackPWA: false, trackTouch: true });
   const account = useOptionalAuth()?.user;
   const accountId = account?.id;
   const accountName = account?.username;
   const pendingSteerRef = useRef(false);
+  // Async/keyboard callbacks must read the latest metadata gate, not an old render.
+  const canSendMessagesRef = useRef(canSendMessages);
+  useLayoutEffect(() => { canSendMessagesRef.current = canSendMessages; }, [canSendMessages]);
+  // Scope-aware feedback keeps slow Goal RPCs visible without marking a model run as started.
+  const [pendingGoalScopes, setPendingGoalScopes] = useState<Set<string>>(() => new Set());
+  // The synchronous guard blocks a second Enter before React commits the pending state.
+  const pendingGoalScopesRef = useRef(new Set<string>());
   // A send may wait on uploads, session creation, or a server receipt; newer
   // edits during that wait must remain in the composer when the send settles.
   const inputRevisionRef = useRef(0);
@@ -268,7 +261,12 @@ export function useChatComposerState({
   });
   const input = inputState.value;
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
+  // Synchronous clearing prevents a duplicate submit event from reusing attachment-only payloads before React commits.
+  const attachedFilesRef = useRef(attachedFiles);
+  useLayoutEffect(() => { attachedFilesRef.current = attachedFiles; }, [attachedFiles]);
   const [fileErrors, setFileErrors] = useState<Map<string, string>>(new Map());
+  // Uploads can finish after navigation; show progress only in the originating composer.
+  const [uploadingScopes, setUploadingScopes] = useState<ReadonlySet<string>>(() => new Set());
   const [isTextareaExpanded, setIsTextareaExpanded] = useState(false);
   const [commandModalPayload, setCommandModalPayload] = useState<CommandModalPayload | null>(null);
 
@@ -295,6 +293,30 @@ export function useChatComposerState({
   const draftScope = sessionKey ?? (selectedProjectId ? `project:${selectedProjectId}` : null);
   const draftScopeRef = useRef(draftScope);
   useLayoutEffect(() => { draftScopeRef.current = draftScope; }, [draftScope]);
+  const uploadFilesWithStatus = useCallback(async (files: File[], backendId?: string): Promise<unknown[]> => {
+    if (!files.length) return [];
+    const scope = draftScopeRef.current ?? '';
+    setUploadingScopes(previous => new Set(previous).add(scope));
+    setFileErrors(previous => { const next = new Map(previous); for (const file of files) next.delete(file.name); return next; });
+    try {
+      return await uploadAttachmentFiles(files, backendId);
+    } catch (error) {
+      // Fetch may reject with a DOMException from another browser realm.
+      const detail = error && typeof error === 'object' ? error as { name?: unknown; message?: unknown } : null;
+      const message = detail?.name === 'TimeoutError'
+        ? '上传超时（2 分钟），文件已保留，请重试。'
+        : typeof detail?.message === 'string' ? detail.message : '上传失败，请重试。';
+      if (draftScopeRef.current === scope) setFileErrors(previous => {
+        const next = new Map(previous);
+        for (const file of files) next.set(file.name, message);
+        return next;
+      });
+      if (error instanceof ApiRequestError) throw error;
+      throw new Error(message);
+    } finally {
+      setUploadingScopes(previous => { const next = new Set(previous); next.delete(scope); return next; });
+    }
+  }, []);
   // Composition is tracked on `window` in the capture phase rather than on the textarea, so a
   // composition that starts in one field and ends after focus moves still closes cleanly.
   const isComposingRef = useRef(false);
@@ -448,12 +470,52 @@ export function useChatComposerState({
     }, 0);
   }, [addMessage, setInput]);
 
+  const handleGoalCommand = useCallback(async (raw: string) => {
+    if (!canSendMessagesRef.current) return;
+    let target = currentSessionId || selectedSession?.id || null;
+    const scope = draftScopeRef.current;
+    const revision = inputRevisionRef.current;
+    let created = false;
+    const lockedScopes = [scope ?? ''];
+    if (pendingGoalScopesRef.current.has(lockedScopes[0])) return;
+    pendingGoalScopesRef.current.add(lockedScopes[0]);
+    setPendingGoalScopes(new Set(pendingGoalScopesRef.current));
+    try {
+      if (attachedFiles.length || editingAnchorId) throw new Error('/goal 是控制命令，请先移除附件或退出消息编辑。');
+      const args = raw.trim().replace(/^\/goal(?:\s|$)/, '').trim();
+      if (!target && args && !['pause', 'resume', 'clear'].includes(args) && selectedProject && canStartNewSession) {
+        const response = await api.providers.createSession({ provider: 'codex', projectPath: selectedProject.fullPath || selectedProject.path || '', initialMessage: args, model: currentProviderModel, permissionMode: resolvePermissionModeForProvider('codex', permissionMode) }, selectedProject.__hubBackendId ?? getHubResourceBackend('project', selectedProject.projectId) ?? undefined);
+        const payload = await response.json();
+        if (!response.ok || typeof payload?.data?.sessionId !== 'string') throw new Error(payload?.message || '无法为 Goal 创建会话。');
+        target = payload.data.sessionId;
+        created = true;
+        lockedScopes.push(target!);
+        pendingGoalScopesRef.current.add(target!);
+        setPendingGoalScopes(new Set(pendingGoalScopesRef.current));
+        writeDraftText(target!, raw);
+        if (draftScopeRef.current === scope && inputRevisionRef.current === revision) setInput('');
+        onSessionEstablished?.(target!, { provider: 'codex', project: selectedProject, summary: payload.data.sessionName || args.slice(0, 60) });
+      }
+      const content = await executeCodexGoalCommand(raw, target);
+      addMessage({ type: 'assistant', content, sessionId: target ?? undefined, timestamp: new Date() });
+      recordSentMessage(raw, target ?? undefined);
+      if (created && target && (draftScopeRef.current !== target || !inputValueRef.current || inputValueRef.current === raw) && readDraftText(target) === raw) writeDraftText(target, '');
+      if ((created && draftScopeRef.current === target && inputValueRef.current === raw) || (draftScopeRef.current === scope && inputRevisionRef.current === revision)) setInput('');
+    } catch (error) {
+      addMessage({ type: 'error', content: error instanceof Error ? error.message : 'Goal 操作失败。', sessionId: target ?? undefined, timestamp: new Date() });
+    } finally {
+      for (const key of lockedScopes) pendingGoalScopesRef.current.delete(key);
+      setPendingGoalScopes(new Set(pendingGoalScopesRef.current));
+    }
+  }, [addMessage, attachedFiles.length, canStartNewSession, currentProviderModel, currentSessionId, editingAnchorId, onSessionEstablished, permissionMode, recordSentMessage, resolvePermissionModeForProvider, selectedProject, selectedSession?.id, setInput]);
+
   const executeCommand = useCallback(
     async (command: SlashCommand, rawInput?: string, options?: { preserveInput?: boolean }) => {
-      if (!command || !selectedProject) {
+      if (!canSendMessagesRef.current || !command || !selectedProject) {
         return;
       }
 
+      if (provider === 'codex' && command.name === '/goal') { await handleGoalCommand(rawInput ?? (/^\/goal(?:\s|$)/.test(input.trim()) ? input : '/goal')); return; }
       try {
         const effectiveInput = rawInput ?? input;
         // Everything typed after the command name is its argument text, line
@@ -485,13 +547,13 @@ export function useChatComposerState({
           args,
           rawArgs,
           context,
-        });
+        }, getHubResourceBackend('session', context.sessionId) ?? selectedProject.__hubBackendId ?? getHubResourceBackend('project', selectedProject.projectId) ?? undefined);
 
         if (!response.ok) {
           let errorMessage = `Failed to execute command (${response.status})`;
           try {
             const errorData = await response.json();
-            errorMessage = errorData?.message || errorData?.error || errorMessage;
+            errorMessage = readApiErrorMessage(errorData) || errorMessage;
           } catch {
             // Ignore JSON parse failures and use fallback message.
           }
@@ -518,7 +580,7 @@ export function useChatComposerState({
         });
       }
     },
-    [currentProviderModel, currentSessionId, handleBuiltInCommand, handleCustomCommand, input, provider, selectedProject, selectedSession, addMessage, tokenBudget, setInput],
+    [currentProviderModel, currentSessionId, handleBuiltInCommand, handleCustomCommand, handleGoalCommand, input, provider, selectedProject, selectedSession, addMessage, tokenBudget, setInput],
   );
 
   const showCostModal = useCallback(() => {
@@ -607,7 +669,7 @@ export function useChatComposerState({
           const fileName = file.name || 'Unknown file';
           setFileErrors((previous) => {
             const next = new Map(previous);
-            next.set(fileName, 'File too large (max 10MB)');
+            next.set(fileName, `文件过大：${(file.size / 1024 / 1024).toFixed(1)} MiB，单个文件上限 10 MiB。`);
             return next;
           });
           return false;
@@ -621,23 +683,33 @@ export function useChatComposerState({
     });
 
     if (validFiles.length > 0) {
-      setAttachedFiles((previous) => [...previous, ...validFiles].slice(0, MAX_ATTACHMENT_COUNT));
+      const available = Math.max(0, MAX_ATTACHMENT_COUNT - attachedFiles.length);
+      const selected = validFiles.slice(0, available);
+      setFileErrors(previous => {
+        const next = new Map(previous);
+        for (const file of selected) next.delete(file.name);
+        for (const file of validFiles.slice(available)) next.set(file.name, '附件总数已达上限（10 个），请先移除部分附件。');
+        return next;
+      });
+      setAttachedFiles((previous) => [...previous, ...selected].slice(0, MAX_ATTACHMENT_COUNT));
     }
-  }, []);
+  }, [attachedFiles.length]);
+
+  const addQuotedText = useCallback((text: string, sourceTitle?: string) => {
+    if (!text.trim()) return;
+    const source = sourceTitle || selectedSession?.title || selectedSession?.summary || selectedSession?.name || '当前会话';
+    const content = `# 聊天引用\n\n来源会话：${source}\n\n${text.split('\n').map(line => `> ${line}`).join('\n')}\n`;
+    const attachment = new File([content], `cloudcli-quote-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.md`, { type: 'text/markdown' });
+    handleAttachmentFiles([attachment]);
+  }, [handleAttachmentFiles, selectedSession]);
 
   const handlePaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       const items = Array.from(event.clipboardData.items);
 
-      items.forEach((item) => {
-        if (!item.type.startsWith('image/')) {
-          return;
-        }
-        const file = item.getAsFile();
-        if (file) {
-          handleAttachmentFiles([file]);
-        }
-      });
+      const pastedImages = items.filter(item => item.type.startsWith('image/'))
+        .map(item => item.getAsFile()).filter((file): file is File => file !== null);
+      if (pastedImages.length) handleAttachmentFiles(pastedImages);
 
       if (items.length === 0 && event.clipboardData.files.length > 0) {
         const files = Array.from(event.clipboardData.files);
@@ -654,6 +726,15 @@ export function useChatComposerState({
     maxSize: MAX_ATTACHMENT_SIZE,
     maxFiles: MAX_ATTACHMENT_COUNT,
     onDrop: handleAttachmentFiles,
+    onDropRejected: (rejections: FileRejection[]) => setFileErrors(previous => {
+      const next = new Map(previous);
+      for (const { file, errors } of rejections) {
+        next.set(file.name, errors.map(error => error.code === 'file-too-large'
+          ? `文件过大：${(file.size / 1024 / 1024).toFixed(1)} MiB，单个文件上限 10 MiB。`
+          : error.code === 'too-many-files' ? '一次最多添加 10 个附件。' : error.message).join(' '));
+      }
+      return next;
+    }),
     noClick: true,
     noKeyboard: true,
   });
@@ -848,6 +929,7 @@ export function useChatComposerState({
       submitOptions?: SubmitOptions,
     ) => {
       event.preventDefault();
+      if (!canSendMessagesRef.current) return;
       if (!currentSessionId && !selectedSession?.id && !canStartNewSession) return;
       const activeEditAnchorId = submitOptions?.questionAnswer !== undefined ? null : editingAnchorId;
       const currentInput = submitOptions?.questionAnswer ?? queuedSubmission?.content ?? inputValueRef.current;
@@ -863,6 +945,11 @@ export function useChatComposerState({
         || !selectedProject
       ) {
         return;
+      }
+
+      // Native controls must execute even while a Goal is running, before ordinary queue handling.
+      if (provider === 'codex' && !queuedSubmission && !submitOptions?.skipCommandInterception && /^\/goal(?:\s|$)/.test(currentInput.trim())) {
+        await handleGoalCommand(currentInput); resetCommandMenuState(); return;
       }
 
       // A turn is already in flight: stash this message instead of sending it.
@@ -882,7 +969,7 @@ export function useChatComposerState({
         const queuedSessionKey = sessionKey;
         let uploadedAttachments: unknown[] = [];
         try {
-          uploadedAttachments = await uploadAttachmentFiles(currentAttachments, selectedProject?.__hubBackendId ?? getHubResourceBackend('project', selectedProject?.projectId) ?? undefined);
+          uploadedAttachments = await uploadFilesWithStatus(currentAttachments, selectedProject?.__hubBackendId ?? getHubResourceBackend('project', selectedProject?.projectId) ?? undefined);
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Unknown error';
           console.error('Queued file upload failed:', error);
@@ -945,7 +1032,7 @@ export function useChatComposerState({
       let uploadedAttachments = previouslyUploadedAttachments;
       if (uploadedAttachments.length === 0 && currentAttachments.length > 0) {
         try {
-          uploadedAttachments = await uploadAttachmentFiles(currentAttachments, selectedProject?.__hubBackendId ?? getHubResourceBackend('project', selectedProject?.projectId) ?? undefined);
+          uploadedAttachments = await uploadFilesWithStatus(currentAttachments, selectedProject?.__hubBackendId ?? getHubResourceBackend('project', selectedProject?.projectId) ?? undefined);
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Unknown error';
           console.error('File upload failed:', error);
@@ -1207,9 +1294,78 @@ export function useChatComposerState({
       addMessage,
       setIsUserScrolledUp,
       slashCommands,
+      handleGoalCommand,
       t,
+      uploadFilesWithStatus,
     ],
   );
+
+  // A new draft intent owns its own send chain even before a server session exists.
+  const [outboxDraftId] = useState(() => crypto.randomUUID());
+  const outboxAccount = outgoingAccount();
+  const outboxScope = sessionKey ?? `${draftScope}:outbox:${outboxDraftId}`;
+  const outboxScopeRef = useRef(outboxScope);
+  const composerMountedRef = useRef(true);
+  useLayoutEffect(() => { outboxScopeRef.current = outboxScope; }, [outboxScope]);
+  useLayoutEffect(() => { composerMountedRef.current = true; return () => { composerMountedRef.current = false; }; }, []);
+  const outgoing = useOutgoingMessages(outboxAccount, outboxScope, sessionKey, selectedProjectId);
+  const outgoingCallbacks = useMemo(() => ({
+    // Upload progress belongs to the pending bubble, not the freshly cleared composer.
+    upload: uploadAttachmentFiles,
+    created(job: OutgoingMessage, name: string) {
+      if (composerMountedRef.current && outboxScopeRef.current === job.scope) onSessionEstablished?.(job.sessionId!, { provider: job.provider, project: job.project, summary: name });
+    },
+    accepted(job: OutgoingMessage, messageId: string) {
+      recordSentMessage(job.content, job.sessionId!);
+      if (job.delivery.mode === 'queue') {
+        if (queuedDraftSessionRef.current === job.sessionId) setQueuedDrafts(previous => restoreQueuedDrafts(job.sessionId!).map(draft => ({ ...draft, attachments: draft.id === (job.queuedMessageId ?? job.id) ? job.attachments : previous.find(item => item.id === draft.id)?.attachments ?? [] })));
+        return;
+      }
+      if (job.queuedMessageId && queuedDraftSessionRef.current === job.sessionId) {
+        clearQueuedMessage(job.sessionId!, job.queuedMessageId);
+        setQueuedDrafts(current => current.filter(draft => draft.id !== job.queuedMessageId));
+      }
+      const files = job.uploadedAttachments ?? [];
+      addMessage({ type: 'user', provider: job.provider, content: job.content, timestamp: job.createdAt, sessionId: job.sessionId!, realtimeMessageId: messageId,
+        sender: job.sender, images: files.filter(isImageAttachment), files: files.filter(file => !isImageAttachment(file)), ...(job.anchorId ? { replacesAnchorId: job.anchorId } : {}) });
+      if (job.delivery.mode === 'send') onSessionProcessing?.(job.sessionId!, { statusText: null, canInterrupt: true });
+    },
+  }), [onSessionEstablished, recordSentMessage, addMessage, onSessionProcessing]);
+  useEffect(() => { bindOutgoingTransport({ account: outboxAccount, send: sendMessage, subscribe }, outgoingCallbacks); }, [outboxAccount, sendMessage, subscribe, outgoingCallbacks]);
+
+  const sendOptimistically = useCallback(async (requestedMode: 'send' | 'queue' | 'steer') => {
+    if (!canSendMessagesRef.current || !selectedProject) return;
+    const content = inputValueRef.current;
+    const files = [...attachedFilesRef.current];
+    const scope = draftScopeRef.current;
+    const revision = inputRevisionRef.current;
+    const target = selectedSession?.id || currentSessionId || null;
+    if ((!content.trim() && !files.length) || (!target && !canStartNewSession)) return;
+    let mode = requestedMode;
+    const options = buildSendOptions(content);
+    const background = target ? processingSessionsRef.current?.get(target) : undefined;
+    if (mode === 'send' && background?.background) {
+      if (backgroundSendResolverRef.current) return;
+      const choice = await askBeforeSendingOverBackgroundWork(ownBackgroundTasks(background.tasks ?? []).map(task => describeBackgroundTask(task, t)));
+      if (choice === 'cancel') return;
+      if (choice === 'queue') mode = 'queue';
+    }
+    if (mode === 'send' && !editingAnchorId && outgoingMessages.snapshot().some(job => job.account === outboxAccount && (target ? job.sessionId === target : job.scope === outboxScope) && job.delivery.status !== 'blocked' && job.delivery.mode === 'send')) mode = 'queue';
+    rememberMessageSendOrigin(target, content, textareaRef.current);
+    const id = `send-${crypto.randomUUID()}`;
+    const pending = enqueueOutgoingMessage({ id, account: outboxAccount, scope: outboxScope, sessionId: target, clientSessionId: crypto.randomUUID(), backendId: selectedProject.__hubBackendId ?? getHubResourceBackend('project', selectedProject.projectId) ?? undefined,
+      project: selectedProject, provider, content, attachments: files, options, anchorId: editingAnchorId ?? undefined,
+      sender: accountId !== undefined && accountName ? { userId: String(accountId), username: accountName } : undefined,
+      createdAt: Date.now(), delivery: { id, mode, status: 'pending', slow: false } }, outgoingCallbacks);
+    if (scope === draftScopeRef.current && revision === inputRevisionRef.current) {
+      setInput(''); inputValueRef.current = ''; attachedFilesRef.current = attachedFilesRef.current.filter(file => !files.includes(file)); setAttachedFiles(current => current.filter(file => !files.includes(file)));
+      setFileErrors(new Map()); resetCommandMenuState(); setEditingAnchorId(null); setIsTextareaExpanded(false);
+      if (scope) writeDraftText(scope, '');
+      if (textareaRef.current) textareaRef.current.style.height = 'auto';
+      setIsUserScrolledUp(false); setTimeout(scrollToBottom, 0);
+    }
+    await pending;
+  }, [selectedProject, selectedSession?.id, currentSessionId, canStartNewSession, buildSendOptions, editingAnchorId, outboxAccount, outboxScope, outgoingCallbacks, accountId, accountName, provider, askBeforeSendingOverBackgroundWork, t, resetCommandMenuState, setInput, setIsUserScrolledUp, scrollToBottom]);
 
   // Chat scopes with a submit still awaiting its upload or, for a brand-new
   // chat, its session id. The composer does not change until that returns (the
@@ -1224,6 +1380,18 @@ export function useChatComposerState({
       queuedSubmission?: QueuedDraft,
       submitOptions?: SubmitOptions,
     ) => {
+      const text = inputValueRef.current;
+      const command = text.split(/\s/, 1)[0];
+      const isControl = !submitOptions?.skipCommandInterception && (
+        (provider === 'codex' && /^\/goal(?:\s|$)/.test(text.trim()))
+        || text.trim().toLowerCase() === 'help'
+        || (text.startsWith('/') && (command === '/help' || slashCommands.some(item => item.name === command && item.type !== 'skill')))
+      );
+      if (!queuedSubmission && submitOptions?.questionAnswer === undefined && !isControl) {
+        event.preventDefault();
+        await sendOptimistically(isLoading ? 'queue' : 'send');
+        return;
+      }
       const scope = draftScopeRef.current ?? '';
       if (submittingScopesRef.current.has(scope)) {
         // Still cancel the event: an ignored form submit must not reload the page.
@@ -1237,60 +1405,25 @@ export function useChatComposerState({
         submittingScopesRef.current.delete(scope);
       }
     },
-    [submitMessage],
+    [submitMessage, sendOptimistically, isLoading, provider, slashCommands],
   );
 
   /** Sends the current text into an active App Server turn, leaving normal submit as a queued follow-up. */
   const handleSteer = useCallback(() => {
+    if (!canSendMessagesRef.current) return;
     const inputAtSend = inputValueRef.current;
     const content = inputAtSend.trim();
+    if (provider === 'codex' && /^\/goal(?:\s|$)/.test(content)) { void handleSubmit(createFakeSubmitEvent()); return; }
     const targetSessionId = currentSessionId || selectedSession?.id;
     if (!canSteer || provider !== 'codex' || !isLoading || !targetSessionId || !content || attachedFiles.length || editingAnchorId || pendingSteerRef.current) return;
-    if (!subscribe) return;
-    const inputRevisionAtSend = inputRevisionRef.current;
-    pendingSteerRef.current = true;
-    const cancelSendAnimation = rememberMessageSendOrigin(targetSessionId, content, textareaRef.current);
-    const clientMessageId = `steer-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    // A turn can finish between the keypress and the App Server's steer check.
-    // Persist the text as the next turn when Codex explicitly did not accept it.
-    const queueUnacceptedSteer = () => {
-      if (inputRevisionRef.current !== inputRevisionAtSend || inputValueRef.current !== inputAtSend) return;
-      void queueMessage({
-        content,
-        attachments: [],
-        uploadedAttachments: [],
-        options: buildSendOptions(content),
-      }, targetSessionId);
-    };
-    const cancelReceipt = observeChatReceipt({ subscribe, sessionId: targetSessionId, clientMessageId, acceptedKind: 'chat_steer_accepted', timeoutMs: 30_000 }, (event) => {
-      pendingSteerRef.current = false;
-      if (!event) {
-        cancelSendAnimation();
-        addMessage({ type: 'error', content: 'Steer was not confirmed. Your message remains in the input.', timestamp: new Date() });
-        return;
-      }
-      if (event.kind !== 'chat_steer_accepted') {
-        cancelSendAnimation();
-        if (event.code === 'NO_ACTIVE_CODEX_TURN' || event.code === 'STEER_UNAVAILABLE') queueUnacceptedSteer();
-        return;
-      }
-      if (inputValueRef.current !== inputAtSend) return;
-      recordSentMessage(content, targetSessionId);
-      setInput('');
-      inputValueRef.current = '';
-      if (draftScopeRef.current) writeDraftText(draftScopeRef.current, '');
-      textareaRef.current?.focus();
-    });
-    if (sendMessage({ type: 'chat.steer', sessionId: targetSessionId, clientMessageId, content }) === false) {
-      cancelSendAnimation();
-      pendingSteerRef.current = false;
-      cancelReceipt();
-      queueUnacceptedSteer();
-    }
-  }, [addMessage, attachedFiles.length, buildSendOptions, canSteer, currentSessionId, editingAnchorId, isLoading, provider, queueMessage, recordSentMessage, selectedSession?.id, sendMessage, setInput, subscribe]);
+    void sendOptimistically('steer');
+    return;
+
+  }, [attachedFiles.length, canSteer, currentSessionId, editingAnchorId, handleSubmit, isLoading, provider, selectedSession?.id, sendOptimistically]);
 
   // Card replies preserve the main draft and wait for backend acknowledgement.
   const answerQuestion = useCallback(async (text: string) => {
+    if (!canSendMessagesRef.current) return;
     const sendIdleAnswer = () => new Promise<void>((resolve, reject) => {
       void handleSubmit(createFakeSubmitEvent(), undefined, { questionAnswer: text, skipCommandInterception: true, onQuestionFailure: reject }).then(resolve, reject);
     });
@@ -1314,29 +1447,22 @@ export function useChatComposerState({
 
   /** Moves one persisted queued turn into the active App Server turn after acknowledgement. */
   const steerQueuedDraft = useCallback((id: string) => {
+    if (!canSendMessagesRef.current) return;
     const targetSessionId = currentSessionId || selectedSession?.id;
     const scope = queuedDraftSessionRef.current;
     const draft = queuedDrafts.find((item) => item.id === id);
-    if (!canSteer || provider !== 'codex' || !isLoading || !targetSessionId || !scope || scope !== targetSessionId
+    if (!selectedProject || !canSteer || provider !== 'codex' || !isLoading || !targetSessionId || !scope || scope !== targetSessionId
       || !draft?.content.trim() || draft.uploadedAttachments?.length || draft.attachments.length
       || pendingSteerRef.current || !subscribe) return;
-    pendingSteerRef.current = true;
-    const clientMessageId = `queued-steer-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const cancelReceipt = observeChatReceipt({ subscribe, sessionId: targetSessionId, clientMessageId, acceptedKind: 'chat_steer_accepted', timeoutMs: 30_000 }, (event) => {
-      pendingSteerRef.current = false;
-      if (event?.kind !== 'chat_steer_accepted') return;
-      recordSentMessage(draft.content, targetSessionId);
-      if (queuedDraftSessionRef.current === scope) {
-        clearQueuedMessage(scope, id);
-        setQueuedDrafts((current) => current.filter((item) => item.id !== id));
-      }
-    });
-    if (sendMessage({ type: 'chat.steer', sessionId: targetSessionId, clientMessageId, queuedMessageId: id }) === false) {
-      pendingSteerRef.current = false;
-      cancelReceipt();
-      addMessage({ type: 'error', content: 'Connection unavailable. Queued message remains in the queue.', timestamp: new Date() });
-    }
-  }, [addMessage, canSteer, currentSessionId, isLoading, provider, queuedDrafts, recordSentMessage, selectedSession?.id, sendMessage, subscribe]);
+    if (outgoing.jobs.some(job => job.queuedMessageId === id)) return;
+    const clientMessageId = `queued-steer-${crypto.randomUUID()}`;
+    void enqueueOutgoingMessage({ id: clientMessageId, account: outboxAccount, scope: outboxScope,
+      sessionId: targetSessionId, clientSessionId: crypto.randomUUID(), backendId: selectedProject?.__hubBackendId ?? getHubResourceBackend('session', targetSessionId) ?? undefined,
+      project: selectedProject!, provider, content: draft.content, attachments: [], uploadedAttachments: [], queuedMessageId: id,
+      options: draft.options ?? {}, createdAt: Date.now(), delivery: { id: clientMessageId, mode: 'steer', status: 'pending', slow: false },
+      sender: accountId !== undefined && accountName ? { userId: String(accountId), username: accountName } : undefined,
+    }, outgoingCallbacks);
+  }, [canSteer, currentSessionId, isLoading, provider, queuedDrafts, selectedSession?.id, subscribe, outgoing.jobs, outboxAccount, outboxScope, selectedProject, accountId, accountName, outgoingCallbacks]);
 
   useEffect(() => {
     handleSubmitRef.current = handleSubmit;
@@ -1521,6 +1647,12 @@ export function useChatComposerState({
           return;
         }
 
+        // Phone/tablet keyboards use Enter for multiline drafts. Leave it to
+        // the textarea before menus, steering or queue shortcuts consume it.
+        if ((isMobile || hasTouchInput) && !event.ctrlKey && !event.metaKey) {
+          return;
+        }
+
         // In an active App Server turn, the platform's command modifier takes
         // the alternate action even when a slash/file menu is open. Plain
         // Enter still lets those menus accept their highlighted item first.
@@ -1577,7 +1709,9 @@ export function useChatComposerState({
       handleHistoryKeyDown,
       handleSteer,
       handleSubmit,
+      hasTouchInput,
       isLoading,
+      isMobile,
       sendByCtrlEnter,
     ],
   );
@@ -1674,6 +1808,8 @@ export function useChatComposerState({
   }, [setInput]);
 
   return {
+    pendingOutgoingMessages: outgoing.messages,
+    pendingOutgoingQueuedDrafts: outgoing.queued,
     input,
     setInput,
     editingAnchorId,
@@ -1697,8 +1833,12 @@ export function useChatComposerState({
     renderInputWithMentions,
     selectFile,
     attachedFiles,
+    addQuotedText,
     setAttachedFiles,
     fileErrors,
+    clearAttachmentErrors: () => setFileErrors(new Map()),
+    isSubmittingGoal: pendingGoalScopes.has(draftScope ?? ''),
+    isUploadingAttachments: uploadingScopes.has(draftScope ?? ''),
     getRootProps,
     getInputProps,
     isDragActive,
@@ -1709,7 +1849,9 @@ export function useChatComposerState({
     steerQueuedDraft,
     backgroundSendPrompt,
     resolveBackgroundSendPrompt,
-    queuedDrafts,
+    queuedDrafts: outgoing.jobs.some(job => job.queuedMessageId && job.delivery.mode === 'steer')
+      ? queuedDrafts.filter(draft => !outgoing.jobs.some(job => job.queuedMessageId === draft.id && job.delivery.mode === 'steer'))
+      : queuedDrafts,
     editQueuedDraft,
     deleteQueuedDraft,
     reorderQueuedDraft,

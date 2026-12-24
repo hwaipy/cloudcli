@@ -1,3 +1,4 @@
+import { Gauge } from 'lucide-react';
 import { memo, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -66,6 +67,7 @@ export const ComposerEffortMenu = memo(function ComposerEffortMenu({ effort, eff
           <ComposerMenuHeading>{t('composer.reasoning', { defaultValue: 'Reasoning' })}</ComposerMenuHeading>
           {menuOptions.map((option) => (
             <ComposerMenuItem
+              icon={<Gauge className="h-4 w-4" />}
               key={option.value}
               label={option.value === DEFAULT_EFFORT_VALUE ? defaultLabel : option.value}
               description={option.description}

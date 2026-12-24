@@ -342,3 +342,28 @@ test('a completion listener may start the next run before the old complete is fo
     assert.equal(chatRunRegistry.getRun(appSessionId)?.status, 'running');
   });
 });
+
+
+test('history mutation blocks sends and competing reverts, clears old replay, and releases its gate after failure', async () => {
+  await withIsolatedDatabase(async () => {
+    const input = { appSessionId: 'revert-gate', provider: 'codex' as const, providerSessionId: null, connection: null, userId: null };
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    const pending = chatRunRegistry.mutateIdleHistory(input.appSessionId, async () => barrier);
+    assert.equal(chatRunRegistry.startRun(input), null);
+    await assert.rejects(chatRunRegistry.mutateIdleHistory(input.appSessionId, async () => {}), { code: 'RUN_IN_PROGRESS' });
+    release(); await pending;
+    const run = chatRunRegistry.startRun(input);
+    assert.ok(run);
+    await assert.rejects(chatRunRegistry.mutateIdleHistory(input.appSessionId, async () => {}), { code: 'RUN_IN_PROGRESS' });
+    chatRunRegistry.completeRun(input.appSessionId, { exitCode: 0 });
+    await assert.rejects(chatRunRegistry.mutateIdleHistory(input.appSessionId, async () => { throw new Error('native failure'); }), /native failure/);
+    await chatRunRegistry.mutateIdleHistory(input.appSessionId, async () => {}, () => {
+      assert.equal(chatRunRegistry.getRun(input.appSessionId), undefined);
+      assert.equal(chatRunRegistry.startRun(input), null);
+    });
+    assert.equal(chatRunRegistry.getRun(input.appSessionId), undefined);
+    assert.ok(chatRunRegistry.startRun(input));
+    chatRunRegistry.clearAll();
+  });
+});

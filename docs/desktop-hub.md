@@ -185,3 +185,43 @@ Dock badge 按当前 Hub 账户下不同的 `backendId + sessionId` 计数，同
 “设置 → 通知”显示本机未读会话数，并提供“全部标为已读”；该操作不会关闭后续通知。
 关闭桌面通知也会清空遗留 badge。未读清理能力需要 Electron 壳 0.1.6，旧壳不会显示不支持的清除按钮。
 此记录目前是每个客户端独立保存的；在另一台设备或网页阅读不会同步标记本客户端已读。
+
+## Performance diagnostics
+
+Open **Settings → Performance** in the desktop client. Shell versions providing
+`cloudcliDesktopPerformance` show the app's main, renderer, GPU and utility
+processes, including PID, interval CPU, resident memory, peak resident memory and
+private memory when supported by the OS. Older shells and browsers show a clear
+upgrade/capability message alongside renderer-only long-task and heap diagnostics.
+
+The main process samples every two seconds and keeps at most 300 summary points
+in memory. Reading the panel does not reset CPU intervals. CPU is shown with one
+fully occupied logical core equal to 100%; multi-threaded processes may exceed
+100%. The first sample and unsupported counters are shown as unavailable rather
+than fabricated zeroes. PID plus process creation time prevents reuse from
+attributing an old process's counters to a new process.
+
+Resident-memory totals include shared pages and must not be presented as unique
+physical consumption. Missing private-memory statistics (including macOS) remain
+unavailable. Remote Hub and provider backends are outside this client's process
+list. No process command lines, session titles, file paths or user content are
+collected. The read-only IPC capability is guarded by the same sender/origin
+checks as desktop updates and notifications. Closing the settings page stops its
+renderer polling; the bounded main-process sampling continues to capture usage
+while the app is minimized. Exiting the app discards the samples.
+
+Run `node scripts/test-hub-performance.mjs` for a real Electron/preload/panel smoke
+test using an isolated profile and loopback fixture. The test checks renderer load
+attribution, native memory availability, visible process rows, pause control and
+the absence of renderer Node.js access. It never opens a real user session.
+
+### New Codex conversation shortcut
+
+On macOS, CloudCLI 0.1.11+ handles Command+Option+O only while its window is
+visible and has keyboard focus. No system-wide accelerator is registered and
+this shortcut never restores or focuses a background window. The browser handles
+the same chord only while its page is visible and focused. It opens a clean
+conversation in the uniquely named Codex project without sending a message or
+stopping another run. Pending intents during catalog loading are cleared on
+focus loss. Missing or ambiguous project names are reported explicitly.
+New-session input is focused after the composer mounts.

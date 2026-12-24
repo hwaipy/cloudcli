@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import '@/modules/i18n';
+import { outgoingMessages } from '@/modules/chat/utils/outgoingMessages';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import type { PermissionMode, Project, SlashCommand } from '@/shared/types';
 
@@ -45,6 +46,7 @@ const executeBodies = () => fetchMock.mock.calls
 
 const renderComposer = () => {
   const sent: Array<{ type: string; content?: string }> = [];
+  const listeners = new Set<(event: never) => void>();
   const view = renderHook(() =>
     useChatComposerState({
       selectedProject: PROJECT,
@@ -58,7 +60,8 @@ const renderComposer = () => {
       isLoading: false,
       canAbortSession: false,
       tokenBudget: null,
-      sendMessage: (message) => { sent.push(message as { type: string; content?: string }); },
+      sendMessage: (message) => { sent.push(message as { type: string; content?: string }); queueMicrotask(() => listeners.forEach(listener => listener({kind:'chat_send_accepted', ...(message as object)} as never))); },
+      subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       onSessionEstablished: () => undefined,
       scrollToBottom: () => undefined,
       addMessage: () => undefined,
@@ -88,8 +91,10 @@ const submitCommand = async (text: string) => {
 };
 
 beforeEach(() => {
+  outgoingMessages.dispose();
   fetchMock = vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
     const target = String(url);
+    if (target.endsWith('/api/providers/capabilities')) return Promise.resolve(jsonResponse({data:{deliveryProtocolVersion:1}}));
     if (target === '/api/commands/list' && init?.method === 'POST') {
       return Promise.resolve(jsonResponse({ builtIn: [], custom: [ECHO_COMMAND, OTHER_COMMAND], count: 2 }));
     }
@@ -106,6 +111,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  outgoingMessages.dispose();
   // Ends, and lets drain, a re-submit loop a failing run may have left going,
   // so it cannot add execute requests to the next test's mock.
   expandedContent = 'expanded';

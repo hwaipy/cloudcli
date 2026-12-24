@@ -1,6 +1,8 @@
 import { BrowserRouter as Router, Route, Routes } from 'react-router-dom';
 import { I18nextProvider } from 'react-i18next';
 
+import { GlobalMessageProvider } from '@/modules/chat';
+import { SessionProtectionProvider } from '@/shared/context/SessionProtectionProvider';
 import { ContextMenuProvider } from '@/shared/ui';
 import { ThemeProvider } from '@/shared/context/ThemeProvider';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesProvider';
@@ -118,6 +120,7 @@ export default function App() {
           <AuthProvider>
             <ProtectedRoute>
               <WebSocketProvider>
+              <SessionProtectionProvider><GlobalMessageProvider>
                 <PluginsProvider>
                   <TasksSettingsProvider>
                     <TaskMasterProvider>
@@ -130,6 +133,7 @@ export default function App() {
                     </TaskMasterProvider>
                   </TasksSettingsProvider>
                 </PluginsProvider>
+              </GlobalMessageProvider></SessionProtectionProvider>
               </WebSocketProvider>
             </ProtectedRoute>
           </AuthProvider>

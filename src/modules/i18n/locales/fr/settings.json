@@ -114,7 +114,8 @@
     "tasks": "Tâches",
     "notifications": "Notifications",
     "plugins": "Plugins",
-    "about": "À propos"
+    "about": "À propos",
+    "performance": "Performance"
   },
   "notifications": {
     "title": "Notifications",

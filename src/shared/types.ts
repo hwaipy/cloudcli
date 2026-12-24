@@ -401,14 +401,55 @@ export type SubagentInfo = {
   activityCount?: number;
 };
 
-/** One rendered entry in a chat transcript — user turn, assistant turn, tool call and result, local command output, or subagent container — and the shape the chat message list and message components consume. */
+//----------------- MESSAGE AUTHORSHIP AND DELIVERY ------------
 /** Account identity supplied by the backend for a human message. */
 export type MessageSender = {
   userId: string;
   username: string;
 };
 
+/** Local-only delivery metadata for a user bubble or queued card; it never represents model execution. */
+export type MessageDelivery = {
+  id: string;
+  mode: 'send' | 'queue' | 'steer';
+  status: 'pending' | 'retrying' | 'blocked';
+  slow: boolean;
+  /** Current transport stage, shown by the message's delivery icon. */
+  detail?: string;
+  error?: string;
+};
+
+/** Durable, account/backend-scoped submission snapshot. Original File blobs remain here until authoritative acknowledgement. */
+export type OutgoingMessage = {
+  id: string;
+  account: string;
+  scope: string;
+  sessionId: string | null;
+  clientSessionId: string;
+  backendId?: string;
+  project: Project;
+  provider: LLMProvider;
+  content: string;
+  attachments: File[];
+  uploadedAttachments?: ChatAttachment[];
+  /** Original persisted queue identity when steering a queued card. */
+  queuedMessageId?: string;
+  options: Record<string, unknown>;
+  anchorId?: string;
+  sender?: MessageSender;
+  createdAt: number;
+  delivery: MessageDelivery;
+};
+
+//----------------- CHAT TRANSCRIPT PRESENTATION ------------
+/** One rendered entry in a chat transcript — user turn, assistant turn, tool call and result, local command output, or subagent container — and the shape the chat message list and message components consume. */
 export type ChatMessage = {
+  /** Gateway run identity groups native Goal continuations while keeping separate sends independent. */
+  runId?: string;
+  /** Original provider for delayed outbox confirmations, independent of the currently selected session. */
+  provider?: LLMProvider;
+  /** Local send tracking, projected independently of persisted/replayed transcript rows. */
+  delivery?: MessageDelivery;
   /** Compact realtime tool event; complete content stays on the backend. */
   historyToolDetail?: HistoryToolDetail;
   /** Lazy aggregate from the complete history outline. */
@@ -419,6 +460,8 @@ export type ChatMessage = {
   realtimeMessageId?: string;
   /** Fork boundary for a completed assistant round; separate from user edit anchors. */
   forkAnchorId?: string;
+  /** Completed Codex turn retained by a history-only revert; absent on the newest round. */
+  revertAnchorId?: string;
   /** Explicit destination for delayed local echoes; never infer it from the visible session. */
   sessionId?: string;
   type: string;
@@ -569,6 +612,10 @@ type QuestionOption = {
 
 /** A provider-agnostic transcript event as normalized by the backend adapters, with all kind-specific fields kept flat; it is the shape the session store holds and that chat converts into ChatMessage for rendering, so treat it as the wire contract rather than a view model. */
 export type NormalizedMessage = {
+  /** Identity of the live run, used to reject stale Hub/socket replay. */
+  runId?: string;
+  /** Backend run start epoch; sequence numbers are scoped to this identity. */
+  runStartedAt?: number;
   /** Compact realtime tool event; complete content stays on the backend. */
   historyToolDetail?: HistoryToolDetail;
   /** Lazy aggregate from the complete history outline. */
@@ -783,6 +830,7 @@ type MessageKind =
   | 'permission_cancelled'
   | 'session_created'
   | 'history_truncated'
+  | 'history_reverted'
   | 'task_notification'
   | 'task_status';
 
@@ -853,6 +901,8 @@ export type CommandModalPayload = {
 
 /** A composer message queued while its session is still busy, holding the text, the in-memory and already-uploaded attachments and the send options snapshotted at queue time so it can be auto-sent unchanged once the session goes idle. */
 export type QueuedDraft = {
+  /** Present only while its account-scoped outbox is awaiting queue persistence. */
+  delivery?: MessageDelivery;
   id?: string;
   content: string;
   /** Browser files retained while this composer stays mounted, for editing. */
@@ -1457,7 +1507,7 @@ export type AgentContext = {
 };
 
 /** Identifier of a top-level section in the settings dialog; use it whenever a tab is stored, compared or requested so deep links, the sidebar and the command palette all agree on the same set of names. */
-export type SettingsMainTab = 'usage' | 'agents' | 'appearance' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'account' | 'admin' | 'backends' | 'about';
+export type SettingsMainTab = 'usage' | 'agents' | 'appearance' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'account' | 'admin' | 'backends' | 'performance' | 'backups' | 'about';
 
 /** The coding-agent CLI a settings screen is configuring, aliasing LLMProvider so agent-scoped settings read as being about an agent rather than a chat model. */
 export type AgentProvider = LLMProvider;
@@ -1944,7 +1994,8 @@ export type ActionMenuItem = {
   key: string;
   label: string;
   description?: string;
-  icon?: LucideIcon;
+  /** Every action has a leading icon so popup and context menus stay aligned. */
+  icon: LucideIcon;
   onSelect: () => void;
   disabled?: boolean;
   loading?: boolean;
@@ -1968,13 +2019,15 @@ export type DesktopUpdateBridge = {
   state(): Promise<DesktopUpdateState>;
   check(): Promise<DesktopUpdateState>;
   apply(): Promise<void>;
+  /** Newer desktop shells can re-download web resources without deleting user data. */
+  forceResources?(): Promise<void>;
   onState(callback: (state: DesktopUpdateState) => void): () => void;
 };
 
 //----------------- DESKTOP NOTIFICATIONS ------------
 
 /** Shared native bridge state consumed by workspace notification delivery and settings. */
-export type DesktopNotificationState = { desktopNotifications: { enabled: boolean; supported: boolean; canClearUnread?: boolean; unreadCount: number } };
+export type DesktopNotificationState = { desktopNotifications: { enabled: boolean; supported: boolean; canClearUnread?: boolean; unreadCount: number; unreadSessions?: Array<{backendId:string;sessionId:string;receivedAt:number}> } };
 
 /** Trusted notification navigation is a session identity, never an arbitrary URL. */
 export type DesktopNotificationTarget = { sessionId: string; backendId?: string; provider?: string | null };
@@ -1983,7 +2036,7 @@ export type DesktopNotificationTarget = { sessionId: string; backendId?: string;
 export type HubDesktopNotificationsBridge = {
   getState(): Promise<DesktopNotificationState>;
   scope(account: string): Promise<DesktopNotificationState>;
-  update(settings: { enabled?: boolean; clearUnread?: boolean; readSessions?: Array<{ backendId: string; sessionId: string }> }): Promise<DesktopNotificationState>;
+  update(settings: { enabled?: boolean; clearUnread?: boolean; readSessions?: Array<{ backendId: string; sessionId: string; throughReceivedAt?:number }> }): Promise<DesktopNotificationState>;
   receive(message: unknown): Promise<boolean>;
   active(target: { sessionId: string | null; backendId?: string }): Promise<void>;
   onStateUpdated(callback: (state: DesktopNotificationState) => void): () => void;
@@ -2254,3 +2307,52 @@ export type PermissionContextValue = {
 //----------------- WORKSPACE GIT SUMMARY ------------
 /** Compact project Git state shown in the workspace header; counts never include diffs or commit bodies. */
 export type WorkspaceGitSummary = { isRepository: boolean; changedFiles: number; ahead: number; unpublished?: boolean };
+
+//----------------- SIDE CHAT QUOTED CONTEXT ------------
+/** One selected passage awaiting attachment to a side chat draft; the ID prevents duplicate insertion on rerenders. */
+export type SideChatQuoteRequest = { id: string; text: string; source?: string };
+
+//----------------- ELECTRON PROCESS DIAGNOSTICS ------------
+
+/** One Electron-owned OS process; CPU is averaged across a sampling interval and memory units are MiB. */
+export type DesktopProcessMetric = {
+  id: string; pid: number; type: string; name: string;
+  cpuPercent: number | null; residentMiB: number | null; peakResidentMiB: number | null; privateMiB: number | null;
+};
+/** A bounded history point; resident totals include shared pages and are not unique physical usage. */
+export type DesktopPerformancePoint = {
+  at: number; cpuPercent: number | null; residentMiB: number | null; processCount: number; memoryProcessCount: number;
+};
+/** Main-process snapshot delivered through the trusted preload bridge, without command lines or user data. */
+export type DesktopPerformanceSnapshot = {
+  intervalMs: number; logicalCores: number;
+  current: (DesktopPerformancePoint & { processes: DesktopProcessMetric[] }) | null;
+  history: DesktopPerformancePoint[]; memoryAccounting: 'resident-sum-includes-shared';
+};
+/** Settings' read-only desktop diagnostics capability; unavailable in web and older Electron shells. */
+export type DesktopPerformanceBridge = { snapshot: () => Promise<DesktopPerformanceSnapshot> };
+
+/** Bounded local renderer-health data, with no message text or network destinations. */
+export type WebPerformanceSnapshot = {
+  longTaskCount: number; longTaskMs: number; visibleMs: number; longTaskBusyPercent: number;
+  heapMiB: number | null; samples: Array<{ at: number; duration: number; type: string }>; supported: readonly string[];
+};
+/** Renderer-local diagnostic controls used by main bootstrap and Settings; never sent to a backend. */
+export type WebPerformanceMonitor = { snapshot: () => WebPerformanceSnapshot; reset: () => void; start: () => void; stop: () => void };
+
+//----------------- CENTRALIZED BACKUP SETTINGS ------------
+/** Hub-only backup policy; browser settings never contain Google OAuth credentials or the encryption key. */
+export type HubBackupSettings = { enabled: boolean; intervalMinutes: number; uploadMiBps: number; stagingGiB: number; remote: string };
+/** Hub's durable backup status separates local collection from confirmed cloud snapshots and reports unavailable backends explicitly. */
+export type HubBackupStatus = { settings: HubBackupSettings; running: boolean; recoveryKeyAvailable: boolean; tools: { restic: boolean; rclone: boolean; remotes: string[] }; state: { phase: 'idle' | 'collecting' | 'uploading' | 'error'; lastCloudSuccess?: string; error?: string; transferredBytes: number; pending?: boolean; cloudCursor?: number; progress?: { updatedAt: string; processedBytes?: number; totalBytes?: number; filesDone?: number; totalFiles?: number; secondsRemaining?: number; transferBytes?: number; transferBytesPerSecond?: number; transferUpdatedAt?: string; lastTransferAt?: string; committing?: boolean }; snapshot?: { cursor: number; capturedAt: string; objects: number; bytes: number; missingAttachmentSessions: number; warnings: string[]; publishers: Array<{ backend: string; seen: number; total: number; completed: number }> } } };
+
+//----------------- HUB HISTORY CACHE CHECKPOINT ------------
+/** Cursor and snapshot identity committed together with a disposable local transcript. */
+export type HubHistoryCheckpoint = { cursor: number; snapshotRevision: string | null; updatedAt: number };
+
+/** Passive Goal observation carried by the Hub Active inventory; unknown never means completed. */
+export type GoalSyncMetadata = { state: 'unknown' | 'none' | 'active' | 'paused' | 'blocked' | 'complete' | 'budgetLimited' | 'usageLimited'; checkedAt: number | null; stale: boolean };
+
+//----------------- NOTIFICATION READ RECEIPTS ------------
+/** A painted transcript's downloaded Hub checkpoint; used to acknowledge read state across devices. */
+export type TranscriptReadReceipt = { sessionId:string;backendId:string;cursor:number;historyRevision?:string;ready?:boolean };

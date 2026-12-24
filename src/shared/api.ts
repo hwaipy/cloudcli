@@ -1,6 +1,6 @@
-import type { SessionListState } from '@/shared/types';
+import { measureMessageResponse, recordMessageTraffic,recordUnmeasuredTraffic,IS_PLATFORM,getHubStorageKey,getHubBackendId,isHubRuntime,getHubRequestBackend,getHubResourceBackend,registerHubResourceBackend,withHubBackendUrl } from '@/shared/utils';
+import type { HubBackupSettings, SessionListState } from '@/shared/types';
 import { expireAuthSession, getAuthTokenStorageKey, getStoredAuthToken, storeAuthToken } from '@/shared/authToken';
-import { IS_PLATFORM, getHubBackendId, isHubRuntime, getHubRequestBackend, getHubResourceBackend, registerHubResourceBackend, withHubBackendUrl } from '@/shared/utils';
 import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
 
 // Headers are a plain record rather than the full `HeadersInit` union so the
@@ -32,7 +32,9 @@ export const authenticatedFetch = (
   }
   if (hubBackendId) defaultHeaders['X-CloudCLI-Backend'] = hubBackendId;
 
-  return fetch(withHubBackendUrl(url, hubBackendId), {
+  const requestUrl=withHubBackendUrl(url,hubBackendId);
+  const startedAt=performance.now();
+  return fetch(requestUrl, {
     ...requestOptions,
     // Every response here can carry X-Refreshed-Token or X-Auth-Error, and a
     // served-from-cache response replays the headers it was stored with. Those
@@ -58,7 +60,16 @@ export const authenticatedFetch = (
       if (hubBackendId === getHubBackendId()) expireAuthSession();
       else localStorage.removeItem(getAuthTokenStorageKey(hubBackendId));
     }
-    return response;
+    if(requestOptions.body!=null) {
+      const acknowledged=response.headers.get('X-CloudCLI-Upload-Bytes');
+      if(acknowledged!==null&&/^\d+$/.test(acknowledged)&&Number.isSafeInteger(Number(acknowledged)))recordMessageTraffic('up',Number(acknowledged));
+      else recordUnmeasuredTraffic('up');
+    }
+    return measureMessageResponse(response,{url:new URL(requestUrl,window.location.href).href,startedAt});
+  }).catch(error=>{
+    // A disconnected request has no trustworthy completed transfer receipt.
+    recordUnmeasuredTraffic('down');if(requestOptions.body!=null)recordUnmeasuredTraffic('up');
+    throw error;
   });
 };
 
@@ -183,10 +194,10 @@ const del = withBody('DELETE');
  */
 export const sessionMessagesUrl = (
   sessionId: string,
-  { limit = null, offset = 0, view }: { limit?: number | null; offset?: number; view?: 'outline' } = {},
+  { limit = null, offset = 0, view, revision }: { limit?: number | null; offset?: number; view?: 'outline'; revision?: string } = {},
 ): string => {
   const base = `/api/providers/sessions/${encodeURIComponent(sessionId)}/messages`;
-  if (view === 'outline') return `${base}${query({view})}`;
+  if (view === 'outline') return `${base}${query({view,revision})}`;
   return limit === null || limit === undefined ? base : `${base}${query({limit,offset:offset??0})}`;
 };
 
@@ -200,6 +211,10 @@ const pluginAssetPath = (pluginName: string, assetFile: string) =>
 // Every `/api/...` path the frontend talks to is declared here; components
 // import a named method instead of assembling URLs of their own.
 
+// Memory-only, account-scoped snapshots preserve already-seen offline rows without hiding healthy backends.
+type HubListPage = { rows: Array<Record<string, unknown>>; total: number };
+let hubListScope = '';
+const hubListCache = new Map<string, Map<string, HubListPage>>();
 async function aggregateHubRows(url: string, key: 'projects' | 'sessions' | 'conversations'): Promise<Response> {
   if (!isHubRuntime()) return get(url);
   try {
@@ -209,7 +224,14 @@ async function aggregateHubRows(url: string, key: 'projects' | 'sessions' | 'con
     const parsed = new URL(url, window.location.origin);
     const offset = Number(parsed.searchParams.get('offset')) || 0;
     const limit = Number(parsed.searchParams.get('limit')) || 40;
+    const scope = getHubStorageKey('hub-list-cache');
+    if (scope !== hubListScope) { hubListCache.clear(); hubListScope = scope; }
+    let cache = hubListCache.get(url);
+    if (!cache) { cache = new Map(); hubListCache.set(url, cache); if (hubListCache.size > 32) hubListCache.delete(hubListCache.keys().next().value!); }
+    const unavailableBackends: Array<{ id: string; name: string; cached: boolean }> = [];
+    let available = 0;
     const pages = await Promise.all(backends.map(async (backend) => {
+      try {
       if (backend.online === false) throw new Error('Backend offline');
       const rows: Array<Record<string, unknown>> = [];
       let total = 0;
@@ -219,10 +241,11 @@ async function aggregateHubRows(url: string, key: 'projects' | 'sessions' | 'con
           pageUrl.searchParams.set('limit', String(Math.min(100, offset + limit - rows.length)));
           pageUrl.searchParams.set('offset', String(rows.length));
         }
-        const response = await get(pageUrl.pathname + pageUrl.search, { hubBackendId: backend.id });
+        const response = await get(pageUrl.pathname + pageUrl.search, { hubBackendId: backend.id, signal: AbortSignal.timeout(15000) });
         if (!response.ok) throw new Error('Backend list unavailable');
         const body = await response.json();
-        const entries = body.data?.[key] ?? [];
+        const entries = body.data?.[key];
+        if (!Array.isArray(entries)) throw new Error('Invalid backend list');
         total = Number(body.data?.total ?? entries.length);
         for (const row of entries) {
           const id = key === 'projects' ? row.projectId : row.sessionId ?? row.id;
@@ -231,12 +254,23 @@ async function aggregateHubRows(url: string, key: 'projects' | 'sessions' | 'con
         }
         if (key !== 'conversations' || !entries.length || !body.data?.hasMore) break;
       } while (rows.length < offset + limit);
-      return { rows, total };
+      const page = { rows, total };
+      available++;
+      if (getHubStorageKey('hub-list-cache') === scope) cache.set(backend.id, page);
+      return page;
+      } catch {
+        const cached = cache.get(backend.id);
+        unavailableBackends.push({ id: backend.id, name: backend.name, cached: Boolean(cached) });
+        return cached ?? { rows: [], total: 0 };
+      }
     }));
+    if (backends.length && available === 0 && !pages.some(page => page.rows.length)) {
+      return new Response(JSON.stringify({ error: '后端暂不可用，无法读取列表。', unavailableBackends }), { status: 503 });
+    }
     let rows = pages.flatMap((page) => page.rows);
     const total = pages.reduce((sum, page) => sum + page.total, 0);
     if (key === 'conversations') rows = rows.sort((a, b) => String(b.lastActivity ?? '').localeCompare(String(a.lastActivity ?? ''))).slice(offset, offset + limit);
-    return new Response(JSON.stringify({ success: true, data: { [key]: rows, total, hasMore: offset + rows.length < total } }), { status: 200 });
+    return new Response(JSON.stringify({ success: true, data: { [key]: rows, total, hasMore: offset + rows.length < total, partial: unavailableBackends.length > 0, unavailableBackends } }), { status: 200 });
   } catch {
     return new Response(JSON.stringify({ error: 'Some backends are unavailable' }), { status: 503 });
   }
@@ -266,7 +300,7 @@ async function resolveHubSession(sessionId: string): Promise<Response> {
   return match.response;
 }
 
-async function mutateOwnedDraft(method: string, url: string, scope: string, values: Record<string, unknown> = {}): Promise<Response> {
+async function mutateOwnedDraft(method: string, url: string, scope: string, values: Record<string, unknown> = {}, options: ApiRequestOptions = {}): Promise<Response> {
   let backendId = getHubRequestBackend(url, JSON.stringify({ scope }));
   if (isHubRuntime() && !backendId) {
     if (!scope.startsWith('project:')) {
@@ -290,7 +324,7 @@ async function mutateOwnedDraft(method: string, url: string, scope: string, valu
       registerHubResourceBackend('project', projectId, backendId);
     }
   }
-  return authenticatedFetch(url, { method, body: JSON.stringify({ scope, ...values }), ...(backendId ? { hubBackendId: backendId } : {}) });
+  return authenticatedFetch(url, { ...options, method, body: JSON.stringify({ scope, ...values }), ...(backendId ? { hubBackendId: backendId } : {}) });
 }
 
 const baseGet = get;
@@ -309,11 +343,23 @@ export function createBackendApi(backendId?: string) {
   const del = (url: string, body?: unknown, options?: ApiRequestOptions) => baseDelete(url, body, optionsFor(options));
   return {
   hub: {
+    notificationState: (targets: Array<{backendId:string;sessionId:string;cursor?:number}>, markRead = false) => post('/hub/message-sync/notification-state', {targets,markRead}),
+    activeMessageVersions: (version: string, options: ApiRequestOptions = {}) => get(`/hub/message-sync/active${query({version})}`, options),
+    messageChanges: (after: number, options: ApiRequestOptions = {}, sessionId?: string) => get(`/hub/message-sync/changes${query({after,...(sessionId?{session_id:sessionId,scope:'active'}:{})})}`, options),
     backends: (options: Pick<RequestInit, 'signal'> = {}): Promise<Response> => fetch('/hub/backends', { ...options, cache: 'no-store' }),
     managedBackends: () => get('/hub/admin/backends'),
+    backups: () => get('/hub/admin/backups'),
+    saveBackups: (settings: HubBackupSettings) => put('/hub/admin/backups', settings),
+    runBackup: () => post('/hub/admin/backups/run'),
+    backupRecoveryKey: () => post('/hub/admin/backups/recovery-key'),
     updateBackend: (id: string, name: string, color: string) => patch(`/hub/admin/backends/${encodeURIComponent(id)}`, { name, color }),
     createBackend: (name: string) => post('/hub/admin/backends', { name }),
     createBackendKey: (id: string) => post(`/hub/admin/backends/${encodeURIComponent(id)}/key`),
+  },
+  // Public application files must never carry account authorization headers.
+  applicationResources: {
+    manifest: () => fetch(`${import.meta.env.BASE_URL}desktop-assets.json`, { cache: 'no-store', signal: AbortSignal.timeout(15_000) }),
+    file: (file: string) => fetch(`${import.meta.env.BASE_URL}${file}`, { cache: 'reload', signal: AbortSignal.timeout(60_000) }),
   },
   // Auth endpoints (no token required)
   auth: {
@@ -403,6 +449,8 @@ export function createBackendApi(backendId?: string) {
   getArchivedSessions: () => aggregateHubRows('/api/providers/sessions/archived', 'sessions'),
   // Resolves one session (by app id or provider-native id) to its metadata and
   // owning project — used when a /session/<id> URL isn't in loaded payloads.
+  sideChat: (parentId: string) => get(`/api/providers/sessions/${encodeURIComponent(parentId)}/side-chat`),
+  sideChatAction: (parentId: string, childId: string, action: 'adopt' | 'close') => post(`/api/providers/sessions/${encodeURIComponent(parentId)}/side-chat/${action}`, { childId }),
   sessionDetails: (sessionId: string) => resolveHubSession(sessionId),
   runningSessions: () => aggregateHubRows('/api/providers/sessions/running', 'sessions'),
   recentConversations: ({ limit = 40, offset = 0 }: { limit?: number; offset?: number } = {}) =>
@@ -414,12 +462,22 @@ export function createBackendApi(backendId?: string) {
   // `upToAnchorId` (all of it when omitted). The source is left untouched.
   forkSession: (sessionId: string, body: { upToAnchorId?: string; title?: string } = {}) =>
     post(`/api/providers/sessions/${encodeURIComponent(sessionId)}/fork`, body),
+  revertSession: (sessionId: string, keepThroughId: string) =>
+    post(`/api/providers/sessions/${encodeURIComponent(sessionId)}/revert`, { keepThroughId }),
   renameSession: (sessionId: string, summary: string) =>
     put(`/api/providers/sessions/${sessionId}`, { summary }),
   // What one agent of a workflow run did, read from its transcript on demand
   // when its row in the workflow card is opened.
   workflowAgentActivity: (sessionId: string, runId: string, agentId: string) =>
     get(`/api/providers/sessions/${encodeURIComponent(sessionId)}/workflows/${encodeURIComponent(runId)}/agents/${encodeURIComponent(agentId)}`),
+
+  // Native Codex Goal controls routed to the session backend.
+  continuousTask: {
+    update: (sessionId: string, body: { objective: string; expectedObjective: string; resume: boolean }) => patch(`/api/continuous-tasks/${encodeURIComponent(sessionId)}`, { action: 'update', ...body }, { hubBackendId: getHubResourceBackend('session', sessionId) ?? undefined }),
+    get: (sessionId: string) => get(`/api/continuous-tasks/${encodeURIComponent(sessionId)}`, { hubBackendId: getHubResourceBackend('session', sessionId) ?? undefined }),
+    start: (sessionId: string, body: { objective: string; tokenBudget?: number | null }) => post(`/api/continuous-tasks/${encodeURIComponent(sessionId)}`, body, { hubBackendId: getHubResourceBackend('session', sessionId) ?? undefined }),
+    action: (sessionId: string, action: 'pause' | 'resume' | 'clear') => patch(`/api/continuous-tasks/${encodeURIComponent(sessionId)}`, { action }, { hubBackendId: getHubResourceBackend('session', sessionId) ?? undefined }),
+  },
 
   // Scheduled messages: send a message to a session at a future time.
   scheduledMessages: {
@@ -545,7 +603,7 @@ export function createBackendApi(backendId?: string) {
 
   // Provider (coding agent) endpoints — models, capabilities, sessions, MCP, skills.
   providers: {
-    capabilities: (backendId?: string) => get('/api/providers/capabilities', backendId ? { hubBackendId: backendId } : {}),
+    capabilities: (backendId?: string, options: ApiRequestOptions = {}) => get('/api/providers/capabilities', { ...options, ...(backendId ? { hubBackendId: backendId } : {}) }),
     authStatus: (provider: string, backendId?: string, options: Pick<RequestInit, 'signal'> = {}) =>
       get(`/api/providers/${encodeURIComponent(provider)}/auth/status`, { ...options, ...(backendId ? { hubBackendId: backendId } : {}) }),
     codexPlanUsage: (backendId: string) => get('/api/providers/codex/plan-usage', { signal: AbortSignal.timeout(20_000), ...(backendId ? { hubBackendId: backendId } : {}) }),
@@ -571,11 +629,13 @@ export function createBackendApi(backendId?: string) {
       provider: string;
       projectPath: string;
       initialMessage?: unknown;
+      sideChatParentId?: string;
+      clientSessionId?: string;
       model?: string;
       permissionMode?: string;
-    }, backendId?: string) => {
+    }, backendId?: string, options: ApiRequestOptions = {}) => {
       const owner = backendId ?? getHubRequestBackend('/api/providers/sessions', JSON.stringify(payload));
-      return post('/api/providers/sessions', payload, owner ? { hubBackendId: owner } : {}).then(async (response) => {
+      return post('/api/providers/sessions', payload, { ...options, ...(owner ? { hubBackendId: owner } : {}) }).then(async (response) => {
         if (response.ok && owner) {
           const result = await response.clone().json();
           const sessionId = result.data?.sessionId ?? result.sessionId;
@@ -586,7 +646,7 @@ export function createBackendApi(backendId?: string) {
     },
     sessionMessages: (
       sessionId: string,
-      pagination: { limit?: number | null; offset?: number; view?: 'outline' } = {},
+      pagination: { limit?: number | null; offset?: number; view?: 'outline'; revision?: string } = {},
       options: ApiRequestOptions = {},
     ) => get(sessionMessagesUrl(sessionId, pagination), options),
     sessionHistoryProgress: (sessionId: string, options: ApiRequestOptions = {}) =>
@@ -645,17 +705,18 @@ export function createBackendApi(backendId?: string) {
     // `projectPath` stays optional: a workspace without a resolved path omits
     // the field entirely, which is what the server expects.
     list: (projectPath: string | undefined) => post('/api/commands/list', { projectPath }),
-    execute: (payload: unknown) => post('/api/commands/execute', payload),
+    execute: (payload: unknown, backendId?: string) => post('/api/commands/execute', payload, backendId ? { hubBackendId: backendId } : {}),
   },
 
   // Chat attachments, stored globally under ~/.cloudcli/assets
   assets: {
-    uploadFiles: (formData: FormData, backendId?: string) =>
+    uploadFiles: (formData: FormData, backendId?: string, options: Pick<ApiRequestOptions, 'signal'> = {}) =>
       authenticatedFetch('/api/assets/files', {
         ...(backendId ? { hubBackendId: backendId } : {}),
         method: 'POST',
         headers: {}, // Let browser set Content-Type for FormData
         body: formData,
+        signal: options.signal,
       }),
     file: (storedName: string, backendId?: string) => get(`/api/assets/files/${encodeURIComponent(storedName)}`, backendId ? { hubBackendId: backendId } : {}),
     image: (filename: string, options: ApiRequestOptions = {}) =>
@@ -720,7 +781,7 @@ export function createBackendApi(backendId?: string) {
     // Appends to the scope's queued message on the server and returns the
     // message that is now queued.
     appendQueuedMessage: (scope: string, queuedMessage: unknown) =>
-      mutateOwnedDraft('POST', '/api/user/drafts/queued-message', scope, { queuedMessage }),
+      mutateOwnedDraft('POST', '/api/user/drafts/queued-message', scope, { queuedMessage }, { signal: AbortSignal.timeout(30_000) }),
     reorderQueuedMessages: (scope: string, expectedIds: string[], orderedIds: string[]) =>
       mutateOwnedDraft('PATCH', '/api/user/drafts/queued-message/order', scope, { expectedIds, orderedIds }),
     clearQueuedMessage: (scope: string, messageId?: string) => mutateOwnedDraft('DELETE', '/api/user/drafts/queued-message', scope, { messageId }),

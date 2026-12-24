@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react';
+import { Bot, Gauge, Shield, Coins, ChartPie, ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { DEFAULT_EFFORT_VALUE } from '@/shared/constants';
@@ -82,29 +82,29 @@ export function ComposerOverflowMenu({
                 {submenu === 'model' ? modelLabel : submenu === 'effort' ? effortLabel : permissionLabel}
               </button>
               {submenu === 'model' && (modelOptions.length > 0 ? modelOptions.map((option) => (
-                <ComposerMenuItem key={option.value} label={option.label || option.value} isSelected={option.value === model} onSelect={() => choose(() => onSelectModel(option.value))} />
+                <ComposerMenuItem icon={<Bot className="h-4 w-4" />} key={option.value} label={option.label || option.value} isSelected={option.value === model} onSelect={() => choose(() => onSelectModel(option.value))} />
               )) : modelsLoading ? <ComposerMenuHeading>{t('composer.loadingModels', { defaultValue: 'Loading models…' })}</ComposerMenuHeading> : null)}
               {submenu === 'effort' && ([{ value: DEFAULT_EFFORT_VALUE }, ...effortOptions] as EffortOption[]).map((option) => (
-                <ComposerMenuItem key={option.value} label={option.value === DEFAULT_EFFORT_VALUE ? t('composer.effortDefault', { defaultValue: 'Default' }) : option.value} description={option.description} isSelected={option.value === effort} onSelect={() => choose(() => onSelectEffort(option.value))} />
+                <ComposerMenuItem icon={<Gauge className="h-4 w-4" />} key={option.value} label={option.value === DEFAULT_EFFORT_VALUE ? t('composer.effortDefault', { defaultValue: 'Default' }) : option.value} description={option.description} isSelected={option.value === effort} onSelect={() => choose(() => onSelectEffort(option.value))} />
               ))}
               {submenu === 'permission' && permissionModes.map((mode) => (
-                <ComposerMenuItem key={mode} label={t(`codex.modes.${mode}`, { defaultValue: mode })} isSelected={mode === permissionMode} onSelect={() => choose(() => onSelectPermissionMode(mode))} />
+                <ComposerMenuItem icon={<Shield className="h-4 w-4" />} key={mode} label={t(`codex.modes.${mode}`, { defaultValue: mode })} isSelected={mode === permissionMode} onSelect={() => choose(() => onSelectPermissionMode(mode))} />
               ))}
             </>
           ) : (
             <>
               <ComposerMenuHeading>{menuLabel}</ComposerMenuHeading>
               {collapseCount >= 1 && <div className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1">
-                <span className="text-sm">{totalLabel}</span>
+                <span className="flex items-center gap-3 text-sm"><Coins aria-hidden="true" className="h-4 w-4 shrink-0" />{totalLabel}</span>
                 <TokenUsageSummary part="total" usage={usage} onClick={() => choose(onShowTokenUsage)} />
               </div>}
               {collapseCount >= 2 && <div className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1">
-                <span className="text-sm">{contextLabel}</span>
+                <span className="flex items-center gap-3 text-sm"><ChartPie aria-hidden="true" className="h-4 w-4 shrink-0" />{contextLabel}</span>
                 <TokenUsageSummary part="context" usage={usage} onClick={() => choose(onShowTokenUsage)} />
               </div>}
-              {collapseCount >= 3 && effortOptions.length > 0 && <ComposerMenuItem label={`${effortLabel}: ${effort === DEFAULT_EFFORT_VALUE ? t('composer.effortDefault', { defaultValue: 'Default' }) : effort}`} role="menuitem" isSelected={false} trailing={<ChevronRight className="h-4 w-4" />} onSelect={() => setSubmenu('effort')} />}
-              {collapseCount >= 4 && (Boolean(model) || modelOptions.length > 0 || modelsLoading) && <ComposerMenuItem label={`${modelLabel}: ${modelOptions.find((option) => option.value === model)?.label || model}`} role="menuitem" isSelected={false} trailing={<ChevronRight className="h-4 w-4" />} onSelect={() => setSubmenu('model')} />}
-              {collapseCount >= 5 && permissionModes.length > 0 && <ComposerMenuItem label={`${permissionLabel}: ${t(`codex.modes.${permissionMode}`, { defaultValue: permissionMode })}`} role="menuitem" isSelected={false} trailing={<ChevronRight className="h-4 w-4" />} onSelect={() => setSubmenu('permission')} />}
+              {collapseCount >= 3 && effortOptions.length > 0 && <ComposerMenuItem icon={<Gauge className="h-4 w-4" />} label={`${effortLabel}: ${effort === DEFAULT_EFFORT_VALUE ? t('composer.effortDefault', { defaultValue: 'Default' }) : effort}`} role="menuitem" isSelected={false} trailing={<ChevronRight className="h-4 w-4" />} onSelect={() => setSubmenu('effort')} />}
+              {collapseCount >= 4 && (Boolean(model) || modelOptions.length > 0 || modelsLoading) && <ComposerMenuItem icon={<Bot className="h-4 w-4" />} label={`${modelLabel}: ${modelOptions.find((option) => option.value === model)?.label || model}`} role="menuitem" isSelected={false} trailing={<ChevronRight className="h-4 w-4" />} onSelect={() => setSubmenu('model')} />}
+              {collapseCount >= 5 && permissionModes.length > 0 && <ComposerMenuItem icon={<Shield className="h-4 w-4" />} label={`${permissionLabel}: ${t(`codex.modes.${permissionMode}`, { defaultValue: permissionMode })}`} role="menuitem" isSelected={false} trailing={<ChevronRight className="h-4 w-4" />} onSelect={() => setSubmenu('permission')} />}
             </>
           )}
         </ComposerMenuSurface>, document.body,

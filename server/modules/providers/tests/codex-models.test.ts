@@ -47,48 +47,71 @@ test('Codex fallback catalog excludes models the installed CLI no longer lists',
   ]);
 });
 
-test('uses Luna as the default when the CLI cache lists it', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-codex-luna-'));
-  const cachePath = path.join(dir, 'models_cache.json');
+const liveModel=(model='gpt-6.3-astra')=>({id:model,model,displayName:'GPT-6.3-Astra',hidden:false,isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'medium'},{reasoningEffort:'persistent'}]});
+const missingConfig='/missing/cloudcli-native-model-config.toml';
+
+test('discovers visible native models and reasoning levels, including models absent from the static catalog',async()=>{
+  const service=new CodexProviderModels({configPath:missingConfig,fingerprint:async()=>'runtime',loadModels:async()=>({data:[liveModel(),liveModel(),{...liveModel('hidden'),hidden:true}]})});
+  const catalog=await service.getSupportedModels();
+  assert.equal(catalog.DEFAULT,'gpt-6.3-astra');assert.equal(catalog.OPTIONS.length,1);
+  assert.equal(catalog.OPTIONS[0].label,'GPT-6.3-Astra');
+  assert.deepEqual(catalog.OPTIONS[0].effort,{default:'medium',values:[{value:'low'},{value:'medium'},{value:'persistent'}]});
+});
+
+test('foreign disk caches cannot replace the native catalog; configured defaults remain selected',async()=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),'cloudcli-native-models-'));
   try {
-    await writeFile(cachePath, JSON.stringify({ models: [
-      { slug: 'gpt-6-sol', display_name: 'GPT-6 Sol', visibility: 'list' },
-      { slug: 'gpt-6-luna', display_name: 'GPT-6 Luna', visibility: 'list' },
-    ] }));
-    const catalog = await new CodexProviderModels(cachePath).getSupportedModels();
-    assert.equal(catalog.DEFAULT, 'gpt-6-luna');
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+    const configPath=path.join(dir,'config.toml');await writeFile(configPath,'model="gpt-6-luna"');
+    await writeFile(path.join(dir,'models_cache.json'),JSON.stringify({client_version:'old',models:[{slug:'foreign-model',visibility:'list'}]}));
+    let calls=0;
+    const service=new CodexProviderModels({configPath,fingerprint:async()=>'current-cli',loadModels:async()=>{calls++;return {data:[liveModel(),liveModel('gpt-6-luna')]};}});
+    const first=await service.getSupportedModels();assert.equal(first.DEFAULT,'gpt-6-luna');
+    await writeFile(path.join(dir,'models_cache.json'),'{}');
+    assert.deepEqual(await service.getSupportedModels(),first);assert.equal(calls,1);
+    assert.equal(first.OPTIONS.some(row=>row.value==='foreign-model'),false);
+  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('simultaneous callers share one discovery and TTL refreshes from the CLI',async()=>{
+  let clock=0,calls=0;let complete!:(value:unknown)=>void;
+  const service=new CodexProviderModels({configPath:missingConfig,fingerprint:async()=>'cli',now:()=>clock,loadModels:()=>{calls++;return new Promise(resolve=>{complete=resolve;});}});
+  const a=service.getSupportedModels(),b=service.getSupportedModels();
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,1);
+  complete({data:[liveModel()]});assert.deepEqual(await a,await b);
+  await service.getSupportedModels();assert.equal(calls,1);
+  clock=60001;const refreshed=service.getSupportedModels();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls,2);complete({data:[liveModel('future-native-model')]});assert.equal((await refreshed).DEFAULT,'future-native-model');
+});
+
+test('a CLI/account change cannot reuse the preceding catalog, including on discovery failure',async()=>{
+  let identity='old-account',failure=false;
+  const service=new CodexProviderModels({configPath:missingConfig,fingerprint:async()=>identity,loadModels:async()=>{if(failure)throw new Error('offline');return {data:[liveModel()]};}});
+  assert.equal((await service.getSupportedModels()).OPTIONS.length,1);
+  identity='new-account';failure=true;
+  assert.deepEqual(await service.getSupportedModels(),{OPTIONS:[],DEFAULT:''});
+});
+
+test('transient failures retain only a known-good same-runtime catalog and retry with a cooldown',async()=>{
+  let clock=0,calls=0;
+  const service=new CodexProviderModels({configPath:missingConfig,fingerprint:async()=>'same-account',now:()=>clock,loadModels:async()=>{calls++;if(calls===2)throw new Error('offline');return {data:[liveModel()]};}});
+  const original=await service.getSupportedModels();clock=60001;
+  assert.deepEqual(await service.getSupportedModels(),original);assert.equal(calls,2);
+  assert.deepEqual(await service.getSupportedModels(),original);assert.equal(calls,2);
+  clock+=5001;await service.getSupportedModels();assert.equal(calls,3);
+});
+
+test('empty and malformed native catalogs never advertise a static or shared fallback list',async()=>{
+  for(const response of [{data:[]},{invalid:true}]){
+    const service=new CodexProviderModels({configPath:missingConfig,fingerprint:async()=>'cli',loadModels:async()=>response});
+    assert.deepEqual(await service.getSupportedModels(),{OPTIONS:[],DEFAULT:''});
   }
 });
 
-test('uses visible models and effort metadata from the Codex CLI cache', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-codex-models-'));
-  const cachePath = path.join(dir, 'models_cache.json');
+test('a custom API provider with no native discovery keeps only its explicitly configured model',async()=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),'cloudcli-api-models-'));
   try {
-    await writeFile(cachePath, JSON.stringify({ models: [
-      {
-        slug: 'gpt-new', display_name: 'GPT New', visibility: 'list',
-        description: 'Available to this account', default_reasoning_level: 'high',
-        supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }],
-      },
-      { slug: 'gpt-new', display_name: 'Duplicate', visibility: 'list' },
-      { slug: 'internal', display_name: 'Internal', visibility: 'hide' },
-      { slug: 'api-disabled', display_name: 'Unavailable', visibility: 'list', supported_in_api: false },
-    ] }));
-
-    const catalog = await new CodexProviderModels(cachePath).getSupportedModels();
-    assert.equal(catalog.DEFAULT, 'gpt-new');
-    assert.deepEqual(catalog.OPTIONS, [{
-      value: 'gpt-new', label: 'GPT New', description: 'Available to this account',
-      effort: { default: 'high', values: [{ value: 'low' }, { value: 'high' }] },
-    }]);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('falls back to known CLI models when its cache is absent or malformed', async () => {
-  const catalog = await new CodexProviderModels('/missing/cloudcli-models-cache.json').getSupportedModels();
-  assert.deepEqual(catalog, CODEX_PREDEFINED_MODELS);
+    const configPath=path.join(dir,'config.toml');await writeFile(configPath,'model_provider="gateway"\nmodel="configured-api-model"\n[model_providers.gateway]\nbase_url="https://example.test/v1"');
+    const service=new CodexProviderModels({configPath,fingerprint:async()=>'api-cli',loadModels:async()=>({data:[]})});
+    assert.deepEqual(await service.getSupportedModels(),{OPTIONS:[{value:'configured-api-model',label:'configured-api-model'}],DEFAULT:'configured-api-model'});
+  }finally{await rm(dir,{recursive:true,force:true});}
 });

@@ -1,8 +1,9 @@
-import { DownloadIcon, FileArchiveIcon, FileCodeIcon, FileIcon, FileTextIcon } from 'lucide-react';
+import { Download, Copy, DownloadIcon, FileArchiveIcon, FileCodeIcon, FileIcon, FileTextIcon } from 'lucide-react';
 import { useState } from 'react';
 
+import { ChatQuote } from '@/modules/chat/ChatQuote';
 import { useAppContextMenu } from '@/shared/ui';
-import { copyTextToClipboard, getHubResourceBackend } from '@/shared/utils';
+import { copyTextToClipboard, getHubResourceBackend, isChatQuoteAttachment } from '@/shared/utils';
 import { api } from '@/shared/api';
 import type { ChatAttachment } from '@/shared/types';
 
@@ -61,9 +62,9 @@ function ChatMessageFile({ file, projectId }: { file: ChatAttachment; projectId?
     <button
       type="button"
       onContextMenu={(event) => openContextMenu(event, [
-        { key: 'download', label: '下载附件', disabled: !file.path || isDownloading, onSelect: download },
-        { key: 'copy-name', label: '复制文件名', onSelect: async () => { if (!await copyTextToClipboard(name)) throw new Error('复制失败'); } },
-        { key: 'copy-path', label: '复制文件路径', disabled: !file.path, onSelect: async () => { if (!await copyTextToClipboard(file.path || '')) throw new Error('复制失败'); } },
+        { icon: Download, key: 'download', label: '下载附件', disabled: !file.path || isDownloading, onSelect: download },
+        { icon: Copy, key: 'copy-name', label: '复制文件名', onSelect: async () => { if (!await copyTextToClipboard(name)) throw new Error('复制失败'); } },
+        { icon: Copy, key: 'copy-path', label: '复制文件路径', disabled: !file.path, onSelect: async () => { if (!await copyTextToClipboard(file.path || '')) throw new Error('复制失败'); } },
       ])}
       onClick={() => void download()}
       disabled={!file.path || isDownloading}
@@ -97,7 +98,9 @@ export default function ChatMessageFiles({ files, projectId }: ChatMessageFilesP
   return (
     <div className="flex max-w-full flex-wrap justify-end gap-2">
       {files.map((file, index) => (
-        <ChatMessageFile projectId={projectId} key={file.path || file.name || index} file={file} />
+        isChatQuoteAttachment(file)
+          ? <ChatQuote projectId={projectId} key={file.path || file.name || index} file={file} />
+          : <ChatMessageFile projectId={projectId} key={file.path || file.name || index} file={file} />
       ))}
     </div>
   );

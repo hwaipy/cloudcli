@@ -20,6 +20,11 @@ type UseChatRealtimeHandlersArgs = {
   isActive: boolean;
   /** Hidden retained views must not process the same global events twice. */
   enabled?: boolean;
+  /** Side panels own only their thread; the primary owner excludes that same thread to avoid duplicate streams and notifications. */
+  onlySessionId?: string;
+  excludedSessionId?: string;
+  /** App coordinator owns realtime prose and stream accumulation for global history views. */
+  globalStreaming?: boolean;
   subscribe: (listener: (event: ServerEvent) => void) => () => void;
   provider: LLMProvider;
   selectedSession: ProjectSession | null;
@@ -63,7 +68,7 @@ type UseChatRealtimeHandlersArgs = {
  */
 export function useChatRealtimeHandlers({
   isActive,
-  enabled = true,
+  enabled = true, onlySessionId, excludedSessionId, globalStreaming = false,
   subscribe,
   provider,
   selectedSession,
@@ -120,6 +125,9 @@ export function useChatRealtimeHandlers({
 
       const activeViewSessionId = activeViewSessionIdRef.current;
       const sid = (typeof msg.sessionId === 'string' && msg.sessionId) || activeViewSessionId;
+      // Global idle-session subscriptions must not trigger a view-owned HTTP refresh for every ACK.
+      if (globalStreaming && msg.kind === 'chat_subscribed' && sid !== activeViewSessionId) return;
+      if (msg.kind !== 'websocket_reconnected' && ((onlySessionId && sid !== onlySessionId) || (excludedSessionId && sid === excludedSessionId))) return;
 
       if (sid && typeof msg.runId === 'string' && typeof msg.runStartedAt === 'number') {
         const newest = newestRunRef.current.get(sid);
@@ -127,7 +135,12 @@ export function useChatRealtimeHandlers({
           void requestLatestMessages(sid, false);
           return;
         }
+        const firstLiveEvent = !newest || msg.runStartedAt > newest.startedAt;
         if (!newest || msg.runStartedAt > newest.startedAt || newest.id === msg.runId) newestRunRef.current.set(sid, { id: msg.runId, startedAt: msg.runStartedAt });
+        // Any first sequenced run event proves admission, including token usage
+        // or user input. A missing initial status must not hide a live run.
+        if (firstLiveEvent && msg.kind !== 'complete' && msg.kind !== 'chat_subscribed' && !(msg.kind === 'status' && msg.text && !msg.tokenBudget)) onSessionProcessing?.(sid);
+
       }
 
       // Record replay progress for every sequenced live event.
@@ -147,6 +160,14 @@ export function useChatRealtimeHandlers({
         // is not a transcript row and intentionally carries no message id.
         case 'chat_steer_accepted':
           return;
+
+        case 'history_reverted': {
+          if (sid) {
+            sessionStore.resetHistory(sid);
+            void sessionStore.fetchFromServer(sid);
+          }
+          return;
+        }
 
         case 'history_truncated': {
           // An already-sent message was replaced. Every client watching this
@@ -281,7 +302,12 @@ export function useChatRealtimeHandlers({
       /* -------------------------------------------------------------- */
 
       // --- Streaming: buffer for performance ---
+      if (globalStreaming && (msg.kind === 'stream_delta' || msg.kind === 'stream_end')) return;
       if (msg.kind === 'stream_delta') {
+        if (sid && sid !== activeViewSessionId) {
+          sessionStore.appendRealtime(sid, msg as unknown as NormalizedMessage);
+          return;
+        }
         const text = (msg.content as string) || '';
         if (!text) return;
         accumulatedStreamRef.current += text;
@@ -293,14 +319,11 @@ export function useChatRealtimeHandlers({
             }
           }, 100);
         }
-        // Also route to store for non-active sessions
-        if (sid && sid !== activeViewSessionId) {
-          sessionStore.appendRealtime(sid, msg as unknown as NormalizedMessage);
-        }
         return;
       }
 
       if (msg.kind === 'stream_end') {
+        if (sid && sid !== activeViewSessionId) { sessionStore.finalizeStreaming(sid); return; }
         if (streamTimerRef.current) {
           clearTimeout(streamTimerRef.current);
           streamTimerRef.current = null;
@@ -316,7 +339,7 @@ export function useChatRealtimeHandlers({
       }
 
       // --- All other messages: route to store ---
-      if (sid && isStorableChatMessage(msg)) {
+      if (sid && isStorableChatMessage(msg) && !(globalStreaming && (msg.historyToolDetail || msg.historyToolGroup || ((msg.kind === 'text' || msg.kind === 'thinking') && (msg.role === 'assistant' || msg.role === 'user' || msg.role === undefined))))) {
         sessionStore.appendRealtime(sid, msg);
       }
 
@@ -324,15 +347,15 @@ export function useChatRealtimeHandlers({
       switch (msg.kind) {
         case 'complete': {
           // Flush any remaining streaming state
-          if (streamTimerRef.current) {
+          if (sid === activeViewSessionId && streamTimerRef.current) {
             clearTimeout(streamTimerRef.current);
             streamTimerRef.current = null;
           }
-          if (sid && accumulatedStreamRef.current) {
+          if (sid && sid === activeViewSessionId && accumulatedStreamRef.current) {
             sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider);
             sessionStore.finalizeStreaming(sid);
           }
-          accumulatedStreamRef.current = '';
+          if (sid === activeViewSessionId) accumulatedStreamRef.current = '';
 
           // `complete` is the unified terminal event — every provider run ends
           // with exactly one, regardless of success, failure, or abort. The
@@ -480,7 +503,7 @@ export function useChatRealtimeHandlers({
 
     return subscribe(handleEvent);
   }, [
-    enabled,
+    enabled, onlySessionId, excludedSessionId, globalStreaming,
     subscribe,
     provider,
     selectedSession,

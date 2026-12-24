@@ -3,8 +3,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createRequire } from 'node:module';
 
 import { createHubAuthService, HubAuthError } from '@/modules/hub/index.js';
+
+const jwt = createRequire(import.meta.url)('jsonwebtoken') as { sign(claims: Record<string, unknown>, secret: string, options: {expiresIn:number}): string };
 
 test('Hub setup creates the first administrator and persists only a password hash', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudcli-hub-auth-'));
@@ -70,4 +73,33 @@ test('account preferences persist, merge, and remain isolated between Hub users'
     assert.throws(() => auth.savePreferences(owner, JSON.parse('{"__proto__":{"polluted":true}}')), HubAuthError);
     assert.equal(restarted.login('owner', 'a long and private password').success, true);
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('permanent Hub login survives time and restart while deleted accounts remain invalid', async () => {
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),'cloudcli-permanent-auth-'));
+ const authFile=path.join(directory,'auth.json');
+ const now=Date.now;
+ try {
+  const auth=createHubAuthService(authFile);
+  const session=auth.register('owner','a permanent login test password') as {token:string};
+  const claims=JSON.parse(Buffer.from(session.token.split('.')[1],'base64url').toString());
+  assert.equal(claims.exp,undefined);
+  Date.now=()=>now()+365*24*3600*1000;
+  const restarted=createHubAuthService(authFile);
+  assert.ok(restarted.authenticate(session.token));
+  const state=JSON.parse(await fs.readFile(authFile,'utf8'));state.users=[];
+  await fs.writeFile(authFile,JSON.stringify(state));
+  assert.equal(createHubAuthService(authFile).authenticate(session.token),null);
+ } finally {Date.now=now;await fs.rm(directory,{recursive:true,force:true});}
+});
+
+test('legacy expiring Hub tokens still expire and valid sessions refresh into permanent tokens',async()=>{
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),'cloudcli-legacy-auth-'));const file=path.join(directory,'auth.json');const now=Date.now;
+ try {
+  const auth=createHubAuthService(file);const session=auth.register('owner','legacy login test password') as {token:string};
+  const claims=JSON.parse(Buffer.from(session.token.split('.')[1],'base64url').toString());const state=JSON.parse(await fs.readFile(file,'utf8'));
+  const legacy=jwt.sign(claims,state.jwtSecret,{expiresIn:3600});const identity=auth.authenticate(legacy);assert.ok(identity);
+  const permanent=auth.refresh(identity!).token;assert.equal(JSON.parse(Buffer.from(permanent.split('.')[1],'base64url').toString()).exp,undefined);
+  Date.now=()=>now()+7200000;assert.equal(auth.authenticate(legacy),null);assert.ok(auth.authenticate(permanent));
+ }finally {Date.now=now;await fs.rm(directory,{recursive:true,force:true});}
 });

@@ -523,8 +523,10 @@ test('permission mode is stored per session and invalid provider modes are rejec
   assert.equal(sessions.sessions.get('first')?.permission_mode, 'bypassPermissions');
   assert.equal(sessions.sessions.get('second')?.permission_mode, null);
   assert.equal((await service.resolveSessionModel('codex', { sessionId: 'first' })).permissionMode, 'bypassPermissions');
-  assert.throws(() => service.setSessionPermissionMode('codex', 'first', 'plan'), AppError);
+  assert.throws(() => service.setSessionPermissionMode('codex', 'first', 'unsupported-mode'), AppError);
   assert.equal(sessions.sessions.get('first')?.permission_mode, 'bypassPermissions');
+  service.setSessionPermissionMode('codex', 'first', 'plan');
+  assert.equal((await service.resolveSessionModel('codex', { sessionId: 'first' })).permissionMode, 'plan');
 });
 
 test('resolveSessionModel prefers the recorded session model', async () => {

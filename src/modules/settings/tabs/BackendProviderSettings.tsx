@@ -15,6 +15,9 @@ export default function BackendProviderSettings() {
   const { providerAuthStatus, refreshProviderAuthStatuses } = useProviderAuthStatus();
   // Preferences belong to the chosen backend; writes never hydrate or overwrite the global mirror.
   const [preferences, setPreferences] = useState<Record<string, unknown> | null>(null);
+  // Only acknowledged values can be a rollback target for a later rejected edit.
+  const confirmedPreferences = useRef<Record<string, unknown>>({});
+  const preferenceVersions = useRef(new Map<string, number>());
   // A load failure blocks editing rather than writing defaults over another server's settings.
   const [error, setError] = useState(false);
   // Login state is local to this backend pane and cannot survive a backend tab switch.
@@ -28,7 +31,8 @@ export default function BackendProviderSettings() {
         if(active) {
           const ui = (payload.preferences?.uiPreferences ?? {}) as Record<string, unknown>;
           const byBackend = (ui.backendProviderSettings ?? {}) as Record<string, Record<string, unknown>>;
-          setPreferences(byBackend[backendId ?? ''] ?? {});
+          confirmedPreferences.current = byBackend[backendId ?? ''] ?? {};
+          setPreferences(confirmedPreferences.current);
         }
         const rows = await readApiJson<Array<{ projectId: string; displayName?: string; path?: string; fullPath?: string }>>(await api.projects());
         if(active) setProjects(rows.map(row => ({ ...row, name: row.projectId })));
@@ -45,12 +49,20 @@ export default function BackendProviderSettings() {
       const byBackend = (ui.backendProviderSettings ?? {}) as Record<string, Record<string, unknown>>;
       await readApiJson(await api.user.savePreferences({ uiPreferences: { ...ui, backendProviderSettings: { ...byBackend, [backendId ?? '']: { ...byBackend[backendId ?? ''], [key]: value } } } }));
       await hydrateUserPreferences();
-      setPreferences(previous => ({ ...previous, [key]: value }));
+      confirmedPreferences.current = { ...confirmedPreferences.current, [key]: value };
       setError(false);
-    } catch { setError(true); }
+      return true;
+    } catch { setError(true); return false; }
   };
   const save = (key: string, value: unknown) => {
-    writes.current = writes.current.then(() => persist(key, value));
+    const version = (preferenceVersions.current.get(key) ?? 0) + 1;
+    preferenceVersions.current.set(key, version);
+    setPreferences(previous => ({ ...previous, [key]: value }));
+    writes.current = writes.current.then(async () => {
+      if (!await persist(key, value) && preferenceVersions.current.get(key) === version) {
+        setPreferences(previous => ({ ...previous, [key]: confirmedPreferences.current[key] }));
+      }
+    });
     return writes.current;
   };
   if (!preferences) return <p className="text-sm text-muted-foreground">{error ? '无法读取此后端的配置，请重新打开标签页重试。' : '正在读取后端配置…'}</p>;

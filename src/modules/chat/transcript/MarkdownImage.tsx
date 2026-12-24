@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ImageOff } from 'lucide-react';
+import { Eye, ImageOff } from 'lucide-react';
 
 import { api } from '@/shared/api';
 import { useMarkdownWorkspaceProjectId } from '@/modules/chat/context/MarkdownWorkspaceContext';
+import { useAppContextMenu } from '@/shared/ui';
+import { useImageDownloadAction } from '@/modules/chat/hooks/useImageDownloadAction';
 import { ImageLightbox } from '@/modules/chat/transcript/ChatMessageImages';
 
 type MarkdownImageProps = {
@@ -109,11 +111,12 @@ export function MarkdownImage({ node: _node, src, alt, title }: MarkdownImagePro
   const { src: resolved, failed } = useMarkdownImageSrc(source, projectId);
   const [expanded, setExpanded] = useState(false);
 
-  if (!source) {
-    return null;
-  }
-
   const label = alt || title || source;
+  const openContextMenu = useAppContextMenu();
+  const filename = (/^(data:|blob:)/i.test(source) ? 'image.png' : toWorkspacePath(source).split(/[?#]/)[0].split('/').pop()) || 'image.png';
+  const downloadAction = useImageDownloadAction(resolved, filename);
+
+  if (!source) return null;
 
   if (failed) {
     return (
@@ -135,6 +138,10 @@ export function MarkdownImage({ node: _node, src, alt, title }: MarkdownImagePro
     <>
       <button
         type="button"
+        onContextMenu={event => openContextMenu(event, [
+          { key: 'preview', label: '查看大图', icon: Eye, onSelect: () => setExpanded(true) },
+          downloadAction,
+        ])}
         onClick={() => setExpanded(true)}
         aria-label={t('chat:misc.expandImage', { name: label })}
         className="my-2 block max-w-full overflow-hidden rounded-xl border border-border/50 bg-muted/30 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/60"
@@ -147,7 +154,7 @@ export function MarkdownImage({ node: _node, src, alt, title }: MarkdownImagePro
           className="block max-h-96 max-w-full cursor-zoom-in object-contain"
         />
       </button>
-      {expanded && <ImageLightbox src={resolved} alt={label} onClose={() => setExpanded(false)} />}
+      {expanded && <ImageLightbox src={resolved} filename={filename} alt={label} onClose={() => setExpanded(false)} />}
     </>
   );
 }

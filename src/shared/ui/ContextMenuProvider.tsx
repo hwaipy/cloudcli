@@ -163,13 +163,13 @@ export function ContextMenuProvider({ children }: { children: ReactNode }) {
         if (next >= 0) { event.preventDefault(); event.stopPropagation(); buttons[next]?.focus(); }
       }}>
       {menu.items.map((item) => <div key={item.key}>{item.showDividerBefore && <div role="separator" className="my-1 border-t border-border" />}
-        <button type="button" role="menuitem" disabled={item.disabled || item.loading} className={cn('flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm outline-none hover:bg-accent focus:bg-accent disabled:cursor-default disabled:opacity-40', item.isDanger && 'text-destructive')}
+        <button type="button" role="menuitem" disabled={item.disabled || item.loading} className={cn('flex w-full items-start gap-3 rounded-lg px-3 py-2 text-left text-sm outline-none hover:bg-accent focus:bg-accent disabled:cursor-default disabled:opacity-40', item.isDanger && 'text-destructive')}
           onClick={() => {
             close(true);
             try { Promise.resolve(item.onSelect()).catch((failure) => setError(failure instanceof Error ? failure.message : '操作失败，请重试。')); }
             catch (failure) { setError(failure instanceof Error ? failure.message : '操作失败，请重试。'); }
           }}>
-          {item.icon && <item.icon aria-hidden="true" className="h-4 w-4 shrink-0" />}<span>{item.label}</span>
+          {item.icon && <item.icon aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />}<span className="min-w-0 flex-1 leading-5">{item.label}</span>
         </button></div>)}
     </div>, document.body)}
     {error && createPortal(<div role="alert" className="fixed bottom-4 right-4 z-[15001] max-w-sm rounded-xl border border-border bg-popover p-3 text-sm shadow-lg">{error}<button type="button" onClick={() => setError('')} className="ml-3 underline">关闭</button></div>, document.body)}

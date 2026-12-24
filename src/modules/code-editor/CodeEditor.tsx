@@ -1,3 +1,4 @@
+import { Save, Download, Copy, Eye, X } from 'lucide-react';
 import { EditorView } from '@codemirror/view';
 import { unifiedMergeView } from '@codemirror/merge';
 import type { Extension } from '@codemirror/state';
@@ -293,11 +294,11 @@ export default function CodeEditor({
     <>
       <style>{getEditorStyles(isDarkMode)}</style>
       <div className={outerContainerClassName} onContextMenu={(event) => openContextMenu(event, [
-        { key: 'save', label: '保存文件', disabled: saving || !hasUnsavedChanges, onSelect: handleSave },
-        { key: 'download', label: '下载文件', onSelect: handleDownload },
-        { key: 'copy-path', label: '复制文件路径', onSelect: async () => { if (!await copyTextToClipboard(file.path)) throw new Error('复制失败'); } },
-        ...(isMarkdownFile ? [{ key: 'preview', label: markdownPreview ? '编辑 Markdown' : '预览 Markdown', onSelect: () => setMarkdownPreview((previous) => !previous) }] : []),
-        { key: 'close', label: '关闭文件', showDividerBefore: true, onSelect: requestClose },
+        { icon: Save, key: 'save', label: '保存文件', disabled: saving || !hasUnsavedChanges, onSelect: handleSave },
+        { icon: Download, key: 'download', label: '下载文件', onSelect: handleDownload },
+        { icon: Copy, key: 'copy-path', label: '复制文件路径', onSelect: async () => { if (!await copyTextToClipboard(file.path)) throw new Error('复制失败'); } },
+        ...(isMarkdownFile ? [{ icon: Eye, key: 'preview', label: markdownPreview ? '编辑 Markdown' : '预览 Markdown', onSelect: () => setMarkdownPreview((previous) => !previous) }] : []),
+        { icon: X, key: 'close', label: '关闭文件', showDividerBefore: true, onSelect: requestClose },
       ])}>
         <div className={innerContainerClassName}>
           <CodeEditorHeader

@@ -112,3 +112,10 @@ test('immutable backend clients keep interleaved provider reads and writes on th
     expect(calls[2][1].method).toBe('POST'); expect(calls[3][1].method).toBe('POST');
   } finally { vi.unstubAllGlobals(); }
 });
+
+test('Context and slash commands resolve the nested session owner before the nested project owner', () => {
+  registerHubResourceBackend('session', 'command-session-ubuntu', 'ubuntu-vm');
+  registerHubResourceBackend('project', 'command-project-office', 'office');
+  expect(getHubRequestBackend('/api/commands/execute', JSON.stringify({commandName:'/cost',context:{sessionId:'command-session-ubuntu',projectId:'command-project-office'}}))).toBe('ubuntu-vm');
+  expect(getHubRequestBackend('/api/commands/execute', JSON.stringify({commandName:'/cost',context:{projectId:'command-project-office'}}))).toBe('office');
+});

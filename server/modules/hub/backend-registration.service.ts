@@ -50,6 +50,12 @@ export function startBackendRegistration(): () => void {
     return () => undefined;
   }
   if (!settings) return () => undefined;
+  let stopMessagePublisher: (() => void) | undefined;
+  let publisherStopped = false;
+  // Lazy import keeps the standalone Hub free of backend provider composition.
+  void import('@/modules/message-sync/index.js').then(({startMessagePublisher}) => {
+    if (!publisherStopped) stopMessagePublisher = startMessagePublisher(settings!);
+  }).catch(error => console.error('[Message sync] Publisher could not start:', (error as Error).message));
 
   let stopped = false;
   let socket: WebSocket | null = null;
@@ -115,6 +121,7 @@ export function startBackendRegistration(): () => void {
   connect();
   return () => {
     stopped = true;
+    publisherStopped = true; stopMessagePublisher?.();
     if (reconnectTimer) clearTimeout(reconnectTimer);
     reconnectTimer = null;
     const activeSocket = socket;

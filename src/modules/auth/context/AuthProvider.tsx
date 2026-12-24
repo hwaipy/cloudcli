@@ -3,6 +3,7 @@ import { useCallback,useEffect,useMemo,useRef,useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { AuthContext,type AuthContextValue,type AuthUser } from "@/modules/auth/context/AuthContext";
+import { resetOptimisticResources } from '@/shared/hooks/useOptimisticResources';
 import { api,readApiErrorMessage } from '@/shared/api';
 import { AUTH_SESSION_EXPIRED_EVENT,AUTH_TOKEN_REFRESHED_EVENT,getAuthTokenRefreshDelay,getAuthTokenStorageKey,isValidRefreshedToken,restoreLegacyHubAuthToken,storeAuthToken } from '@/shared/authToken';
 import { hydrateChatDrafts,resetChatDrafts } from '@/shared/chatDrafts';
@@ -79,6 +80,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [error, setError] = useState<string | null>(null);
 
   const clearSession = useCallback(() => {
+    resetOptimisticResources();
     setUser(null);
     setToken(null);
     clearStoredToken();
@@ -122,6 +124,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
     await checkOnboardingStatus();
   }, [checkOnboardingStatus]);
 
+  // Upgrade each existing login once without retry loops against older backends.
+  const permanentUpgradeAttempts = useRef(new Set<string>());
   const refreshSession = useCallback(async () => {
     if (IS_PLATFORM || !token || !user) {
       return;
@@ -144,6 +148,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
       console.warn('[Auth] Session refresh failed:', caughtError);
     }
   }, [token, user]);
+
+  useEffect(() => {
+    if (IS_PLATFORM || !token || !user || getAuthTokenRefreshDelay(token) === null) return;
+    const accountKey = `${getAuthTokenStorageKey()}:${user.id}`;
+    if (permanentUpgradeAttempts.current.has(accountKey)) return;
+    permanentUpgradeAttempts.current.add(accountKey);
+    void refreshSession();
+  }, [refreshSession, token, user]);
 
   useEffect(() => {
     const handleTokenRefreshed = (event: Event) => {

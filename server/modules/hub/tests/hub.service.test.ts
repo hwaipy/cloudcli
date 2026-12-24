@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 
 import { WebSocket, WebSocketServer } from 'ws';
@@ -93,6 +94,12 @@ test('an administrator provisions a backend key that maintains an online registr
   const remote = http.createServer((_request, response) => {
     forwardedAuthorization = _request.headers.authorization;
     forwardedIdentity = _request.headers['x-cloudcli-hub-identity'] as string | undefined;
+    if(_request.url?.includes('/live-calls')) {
+      const chunks:Buffer[]=[];
+      _request.on('data',chunk=>chunks.push(Buffer.from(chunk)));
+      _request.on('end',()=>{response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify({body:Buffer.concat(chunks).toString()}));});
+      return;
+    }
     response.writeHead(200, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({ id: 'remote' }));
   });
@@ -200,6 +207,17 @@ test('an administrator provisions a backend key that maintains an online registr
       assert.deepEqual(await routed.json(), { id: 'remote' });
       assert.equal(forwardedAuthorization, undefined, 'the browser Hub token must not be forwarded to a backend');
       assert.ok(forwardedIdentity, 'Hub should forward a backend-scoped signed identity assertion');
+      const projected={id:'tool',kind:'tool_use',sessionId:'proxy-session',historyToolDetail:{revision:'live_proxy',id:'known',version:1}};
+      const bytes=Buffer.from(JSON.stringify(projected)),hash=createHash('sha256').update(bytes).digest('hex');
+      const uploadHeaders={'Content-Type':'application/json',Authorization:`Bearer ${provisionedBackend.key}`,'X-CloudCLI-Backend':provisionedBackend.backend.id};
+      const chunk=await fetch(`${hub.url}/hub/message-sync/chunk`,{method:'POST',headers:uploadHeaders,body:JSON.stringify({hash,data:bytes.toString('base64')})});
+      assert.equal(chunk.status,200);
+      const commit=await fetch(`${hub.url}/hub/message-sync/commit`,{method:'POST',headers:uploadHeaders,body:JSON.stringify({sessionId:'proxy-session',ownerId:null,revision:createHash('sha256').update('proxy-event').digest('hex'),metadata:{live:true,detailRevision:'live_proxy',detailId:'known'},missingAttachments:[],files:{'event.json':{chunks:[hash],bytes:bytes.length},'projected.json':{chunks:[hash],bytes:bytes.length}}})});
+      assert.equal(commit.status,200);
+      const raw=' { "ids" : ["known", "还未同步"] } ';
+      const partial=await fetch(`${hub.url}/api/providers/sessions/proxy-session/history/live_proxy/live-calls?hub_backend=${provisionedBackend.backend.id}`,{method:'POST',headers:originHeaders,body:raw,signal:AbortSignal.timeout(3000)});
+      assert.equal(partial.status,200);
+      assert.equal((await partial.json() as {body:string}).body,raw,'partial Hub history must forward exact POST bytes to the live backend');
       const registry = JSON.parse(await fs.readFile(hub.registryFile, 'utf8')) as { backends: Array<{ id: string }> };
       assert.equal(registry.backends.some(({ id }) => id === provisionedBackend.backend.id), true);
       stopRegistration();

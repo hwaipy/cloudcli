@@ -170,6 +170,15 @@ test('a failed transcript load is visible and offers a retry action', () => {
   assert.equal(retry.mock.calls.length, 1);
 });
 
+test('a failed refresh keeps cached conversation text visible beneath the error banner', () => {
+  const cached = { ...assistantRow(0), content: 'Cached conversation must remain readable' };
+  const view = render(<UiPreferencesProvider><ChatMessagesPane
+    {...(paneProps([cached]) as any)} sessionHistoryStatus="error" onRetrySessionHistory={() => {}}
+  /></UiPreferencesProvider>);
+  assert.ok(view.getByRole('alert'));
+  assert.ok(view.getByText('Cached conversation must remain readable'));
+});
+
 test('the active work indicator is the last item in the scrolling transcript', () => {
   const chatMessages = [assistantRow(0)];
   const view = render(

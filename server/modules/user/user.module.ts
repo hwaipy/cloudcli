@@ -3,6 +3,7 @@ import spawn from 'cross-spawn';
 import { requireOwnedProject, requireAccessibleSession, requireUserId } from '@/modules/access/index.js';
 import { sessionDraftsDb, sessionsDb, userDb, userPreferencesDb } from '@/modules/database/index.js';
 import { broadcastSessionUpserted } from '@/modules/websocket/index.js';
+import { providerRuntimeService, sessionsService } from '@/modules/providers/index.js';
 
 import { createUserRouter } from './user.routes.js';
 import { createUserService } from './user.service.js';
@@ -37,8 +38,14 @@ async function readSystemGitConfig() {
 }
 
 const userService = createUserService({
+  beforeQueuedMessageAccepted: (scope) => sessionsService.assertSessionCanChat(scope),
   onQueuedMessageAccepted: (scope) => {
     if (!sessionsDb.getSessionById(scope)) return;
+    // A queued user instruction takes precedence over the next native Goal continuation.
+    void providerRuntimeService.pauseGoalForQueuedInput(scope).catch(error => {
+      console.error('[User] Could not pause Goal for queued input', { scope, error });
+    });
+    sessionsService.activateSessionForChat(scope);
     sessionsDb.recordUserMessage(scope);
     void broadcastSessionUpserted(scope).catch((error) => {
       console.error('[User] Failed to broadcast queued message order', { scope, error });

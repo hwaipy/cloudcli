@@ -1,3 +1,4 @@
+import { Bot } from 'lucide-react';
 import { memo, useCallback, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -58,6 +59,7 @@ export const ComposerModelMenu = memo(function ComposerModelMenu({ model, modelO
           )}
           {modelOptions.map((option) => (
             <ComposerMenuItem
+              icon={<Bot className="h-4 w-4" />}
               key={option.value}
               label={option.label || option.value}
               isSelected={option.value === model}

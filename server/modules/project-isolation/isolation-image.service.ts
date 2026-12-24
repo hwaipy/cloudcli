@@ -14,7 +14,9 @@ export async function ensureIsolationImage(stateRoot: string): Promise<string> {
     const pkg = JSON.parse(await fs.readFile(path.resolve(path.dirname(launcher), '../package.json'), 'utf8'));
     const version = String(pkg.version);
     if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(version)) throw new Error('Invalid bundled Codex version');
-    const image = `cloudcli-codex-isolated:v2-ssh1-${version}`;
+    // Environment policy revision stays stable across Codex CLI upgrades.
+    // The historical tag names the approved base, not its active CLI.
+    const image = 'cloudcli-codex-isolated:v2-ssh1-0.166.0';
     try { await executeIsolationDocker(['image', 'inspect', image]); return image; } catch { /* Build a missing image. */ }
     const context = path.join(stateRoot, '.image-context');
     await fs.mkdir(context, { recursive: true, mode: 0o700 });

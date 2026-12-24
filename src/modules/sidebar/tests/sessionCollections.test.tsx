@@ -20,15 +20,15 @@ test('every collection exposes exactly the other two destinations through shared
     const move = vi.fn(async () => { });
     function Menu() { const items = useSessionFilingMenu('session'); return <>{items.map(item => <button key={item.key} onClick={() => void item.onSelect()}>{item.label}</button>)}</>; }
     const view = render(<SessionFilingContext.Provider value={{ state: 'project', move }}><Menu /></SessionFilingContext.Provider>);
-    expect(screen.queryByText('移至 Activate')).toBeNull();
-    fireEvent.click(screen.getByText('移至 Stashed'));
+    expect(screen.queryByText('激活会话')).toBeNull();
+    fireEvent.click(screen.getByText('挂起会话'));
     expect(move).toHaveBeenCalledWith(['session'], 'stashed');
     view.rerender(<SessionFilingContext.Provider value={{ state: 'stashed', move }}><Menu /></SessionFilingContext.Provider>);
-    expect(screen.queryByText('移至 Stashed')).toBeNull();
-    fireEvent.click(screen.getByText('移至 Archived'));
+    expect(screen.queryByText('挂起会话')).toBeNull();
+    fireEvent.click(screen.getByText('归档会话'));
     expect(move).toHaveBeenCalledWith(['session'], 'archived');
     view.rerender(<SessionFilingContext.Provider value={{ state: 'archived', move }}><Menu /></SessionFilingContext.Provider>);
-    fireEvent.click(screen.getByText('移至 Activate'));
+    fireEvent.click(screen.getByText('激活会话'));
     expect(move).toHaveBeenCalledWith(['session'], 'project');
 });
 
@@ -43,7 +43,7 @@ test('project moves use the whole-project endpoint, including empty folders', ()
  const move = vi.fn(async () => {}), moveProject = vi.fn(async () => {});
  function Menu() { return <>{useSessionFilingMenu([], { projectId: 'empty' }).map(item => <button key={item.key} disabled={item.disabled} onClick={() => void item.onSelect()}>{item.label}</button>)}</>; }
  render(<SessionFilingContext.Provider value={{ state: 'project', move, moveProject }}><Menu /></SessionFilingContext.Provider>);
- fireEvent.click(screen.getByText('移至 Stashed'));
+ fireEvent.click(screen.getByText('挂起项目'));
  expect(moveProject).toHaveBeenCalledWith('empty', 'stashed');
  expect(move).not.toHaveBeenCalled();
 });

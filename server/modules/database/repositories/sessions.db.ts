@@ -19,6 +19,9 @@ type SessionRow = {
   permission_mode: string | null;
   /** The app session this one was branched from; NULL unless it is a fork. */
   forked_from_session_id: string | null;
+  /** Dedicated side conversations never enter ordinary session lists. */
+  side_chat_parent_id?: string | null;
+  side_chat_closed_at?: string | null;
   isArchived: number;
   /** Added filing flag; absent only on legacy/mock row objects. */
   isStashed?: number;
@@ -33,7 +36,7 @@ type RecentSessionsPage = {
 };
 
 const SESSION_ROW_COLUMNS =
-  'session_id, owner_user_id, provider, provider_session_id, project_path, jsonl_path, custom_name, model, effort, permission_mode, forked_from_session_id, isArchived, isStashed, created_at, updated_at, last_user_message_at';
+  'session_id, owner_user_id, provider, provider_session_id, project_path, jsonl_path, custom_name, model, effort, permission_mode, forked_from_session_id, side_chat_parent_id, side_chat_closed_at, isArchived, isStashed, created_at, updated_at, last_user_message_at';
 
 const SQLITE_UTC_TIMESTAMP_REGEX = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 
@@ -488,6 +491,23 @@ export const sessionsDb = {
     ).run(customName, sessionId);
   },
 
+  /** Providers atomically bind child ownership; a closed or previously bound side cannot be reassigned. */
+  bindSideChat(sessionId: string, parentId: string): void {
+    const result = getConnection().prepare('UPDATE sessions SET side_chat_parent_id=? WHERE session_id=? AND side_chat_closed_at IS NULL AND (side_chat_parent_id IS NULL OR side_chat_parent_id=?)').run(parentId, sessionId, parentId);
+    if (!result.changes) throw new Error('Side chat cannot be reassigned or reopened.');
+  },
+
+  /** Only the parent-session side panel uses this lookup; closed records remain on disk and in the database. */
+  getOpenSideChat(parentId: string): SessionRow | null {
+    const row = getConnection().prepare(`SELECT ${SESSION_ROW_COLUMNS} FROM sessions WHERE side_chat_parent_id=? AND side_chat_closed_at IS NULL ORDER BY created_at DESC LIMIT 1`).get(parentId) as SessionRow | undefined;
+    return normalizeSessionRow(row) ?? null;
+  },
+
+  /** Hides a side chat's entry point without deleting its transcript or provider thread. */
+  closeSideChat(sessionId: string): void {
+    getConnection().prepare('UPDATE sessions SET side_chat_closed_at=COALESCE(side_chat_closed_at, CURRENT_TIMESTAMP) WHERE session_id=? AND side_chat_parent_id IS NOT NULL').run(sessionId);
+  },
+
   getSessionById(sessionId: string, ownerUserId?: number): SessionRow | null {
     const db = getConnection();
     const row = db
@@ -568,7 +588,7 @@ export const sessionsDb = {
       .prepare(
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
-         WHERE isArchived = 0 AND (? IS NULL OR owner_user_id = ?)`
+         WHERE side_chat_parent_id IS NULL AND isArchived = 0 AND (? IS NULL OR owner_user_id = ?)`
       )
       .all(ownerUserId ?? null, ownerUserId ?? null) as SessionRow[];
 
@@ -586,7 +606,7 @@ export const sessionsDb = {
   getRecentSessionsPage(limit: number, offset: number, ownerUserId?: number): RecentSessionsPage {
     const db = getConnection();
     const visibilityClause = `
-      sessions.isArchived = 0 AND sessions.isStashed = 0
+      sessions.side_chat_parent_id IS NULL AND sessions.isArchived = 0 AND sessions.isStashed = 0
       AND (projects.isArchived IS NULL OR (projects.isArchived = 0 AND projects.isStashed = 0))
       AND (? IS NULL OR sessions.owner_user_id = ?)
     `;
@@ -622,8 +642,19 @@ export const sessionsDb = {
    */
   /** Providers lists stashed sessions separately without changing transcript/runtime state. */
   getStashedSessions(ownerUserId?: number): SessionRow[] {
-    const rows=getConnection().prepare(`SELECT ${SESSION_ROW_COLUMNS} FROM sessions WHERE isArchived = 0 AND (isStashed = 1 OR EXISTS (SELECT 1 FROM projects WHERE projects.project_path = sessions.project_path AND projects.isStashed = 1)) AND NOT EXISTS (SELECT 1 FROM projects WHERE projects.project_path = sessions.project_path AND projects.isArchived = 1) AND (? IS NULL OR owner_user_id = ?) ORDER BY julianday(COALESCE(last_user_message_at, created_at)) DESC, session_id DESC`).all(ownerUserId??null,ownerUserId??null) as SessionRow[];
+    const rows=getConnection().prepare(`SELECT ${SESSION_ROW_COLUMNS} FROM sessions WHERE side_chat_parent_id IS NULL AND isArchived = 0 AND (isStashed = 1 OR EXISTS (SELECT 1 FROM projects WHERE projects.project_path = sessions.project_path AND projects.isStashed = 1)) AND NOT EXISTS (SELECT 1 FROM projects WHERE projects.project_path = sessions.project_path AND projects.isArchived = 1) AND (? IS NULL OR owner_user_id = ?) ORDER BY julianday(COALESCE(last_user_message_at, created_at)) DESC, session_id DESC`).all(ownerUserId??null,ownerUserId??null) as SessionRow[];
     return normalizeSessionRows(rows);
+  },
+
+  /** Chat admission and provider metadata use the effective state, including the owning folder. */
+  getSessionListState(sessionId: string): SessionListState | null {
+    const row = getConnection().prepare(`SELECT
+      CASE WHEN sessions.isArchived = 1 OR projects.isArchived = 1 THEN 'archived'
+        WHEN sessions.isStashed = 1 OR projects.isStashed = 1 THEN 'stashed'
+        ELSE 'project' END AS state
+      FROM sessions LEFT JOIN projects ON projects.project_path = sessions.project_path
+      WHERE sessions.session_id = ?`).get(sessionId) as { state: SessionListState } | undefined;
+    return row?.state ?? null;
   },
 
   /** Atomically files one session in exactly one of the three sidebar collections. */
@@ -648,7 +679,7 @@ export const sessionsDb = {
       .prepare(
         `SELECT ${SESSION_ROW_COLUMNS.split(',').map(column=>'sessions.'+column.trim()).join(',')}
          FROM sessions LEFT JOIN projects ON projects.project_path=sessions.project_path
-         WHERE (sessions.isArchived = 1 OR projects.isArchived = 1) AND (? IS NULL OR sessions.owner_user_id = ?)
+         WHERE sessions.side_chat_parent_id IS NULL AND (sessions.isArchived = 1 OR projects.isArchived = 1) AND (? IS NULL OR sessions.owner_user_id = ?)
          ORDER BY datetime(COALESCE(sessions.updated_at, sessions.created_at)) DESC, sessions.session_id DESC`
       )
       .all(ownerUserId ?? null, ownerUserId ?? null) as SessionRow[];
@@ -664,7 +695,7 @@ export const sessionsDb = {
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
          WHERE project_path = ?
-           AND isArchived = 0 AND isStashed = 0`
+           AND side_chat_parent_id IS NULL AND isArchived = 0 AND isStashed = 0`
       )
       .all(normalizedProjectPath) as SessionRow[];
 
@@ -697,7 +728,7 @@ export const sessionsDb = {
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
          WHERE project_path = ?
-           AND isArchived = 0 AND isStashed = 0
+           AND side_chat_parent_id IS NULL AND isArchived = 0 AND isStashed = 0
          ORDER BY julianday(COALESCE(last_user_message_at, created_at)) DESC, session_id DESC
          LIMIT ? OFFSET ?`
       )
@@ -714,7 +745,7 @@ export const sessionsDb = {
         `SELECT COUNT(*) AS count
          FROM sessions
          WHERE project_path = ?
-           AND isArchived = 0 AND isStashed = 0`
+           AND side_chat_parent_id IS NULL AND isArchived = 0 AND isStashed = 0`
       )
       .get(normalizedProjectPath) as { count: number } | undefined;
 

@@ -372,6 +372,8 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
 
     const convertedStart = converted.length;
     const sharedMetadata = {
+      runId: msg.runId,
+      ...(msg.kind === 'text' && msg.role === 'user' ? { realtimeMessageId: msg.id } : {}),
       displayText: msg.displayText,
       commandName: msg.commandName,
       commandMessage: msg.commandMessage,

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
+import { Eye, X } from 'lucide-react';
 
+import { useImageDownloadAction } from '@/modules/chat/hooks/useImageDownloadAction';
 import { useAppContextMenu } from '@/shared/ui';
 import { getHubResourceBackend } from '@/shared/utils';
 import { api } from '@/shared/api';
@@ -94,7 +95,9 @@ function useChatImageSrc(image: ChatImage, projectId?: string | null, visible = 
  * Used by chat's ChatMessageImages and ComposerAttachment to expand a
  * thumbnail to full size.
  */
-export function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
+export function ImageLightbox({ src, alt, filename, onClose }: { src: string; alt: string; filename?: string; onClose: () => void }) {
+  const openContextMenu = useAppContextMenu();
+  const downloadAction = useImageDownloadAction(src, filename);
   const { t } = useTranslation();
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -126,6 +129,7 @@ export function ImageLightbox({ src, alt, onClose }: { src: string; alt: string;
       <img
         src={src}
         alt={alt}
+        onContextMenu={event => openContextMenu(event, [downloadAction])}
         onClick={(event) => event.stopPropagation()}
         className="max-h-[90vh] max-w-[92vw] rounded-lg object-contain shadow-2xl"
       />
@@ -149,6 +153,7 @@ function ChatMessageImage({ image, projectId }: { image: ChatImage; projectId?: 
   const { src, failed } = useChatImageSrc(image, projectId, visible);
   const [expanded, setExpanded] = useState(false);
   const alt = image.name || 'Attached image';
+  const downloadAction = useImageDownloadAction(src, image.name);
 
   if (failed) {
     return (
@@ -167,8 +172,8 @@ function ChatMessageImage({ image, projectId }: { image: ChatImage; projectId?: 
       <button
         type="button"
         onContextMenu={(event) => openContextMenu(event, [
-          { key: 'preview', label: '查看大图', onSelect: () => setExpanded(true) },
-          { key: 'download-image', label: '保存图片', disabled: !/^(blob:|data:image\/)/i.test(src), onSelect: () => { const anchor = document.createElement('a'); anchor.href = src; anchor.download = image.name || 'image.png'; anchor.click(); } },
+          { icon: Eye, key: 'preview', label: '查看大图', onSelect: () => setExpanded(true) },
+          downloadAction,
         ])}
         onClick={() => setExpanded(true)}
         aria-label={t('chat:misc.expandImage', { name: alt })}
@@ -180,7 +185,7 @@ function ChatMessageImage({ image, projectId }: { image: ChatImage; projectId?: 
           className="h-full w-full cursor-zoom-in object-cover transition-transform duration-200 hover:scale-105"
         />
       </button>
-      {expanded && <ImageLightbox src={src} alt={alt} onClose={() => setExpanded(false)} />}
+      {expanded && <ImageLightbox src={src} filename={image.name} alt={alt} onClose={() => setExpanded(false)} />}
     </div>
   );
 }

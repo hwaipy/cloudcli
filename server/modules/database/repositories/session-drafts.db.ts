@@ -4,6 +4,8 @@ import { getConnection } from '@/modules/database/connection.js';
 import type { QueuedChatMessage } from '@/shared/types.js';
 import { readQueuedChatMessages } from '@/shared/utils.js';
 
+import { chatSendReceiptsDb } from './chat-send-receipts.db.js';
+
 /**
  * One chat scope's unsent state: the text still in the composer, plus the
  * ordered turns queued behind an in-flight turn. Both are optional — a scope
@@ -172,10 +174,16 @@ export const sessionDraftsDb = {
       const waiting = readStoredQueuedMessages(userId, scope);
       const id = message.id || randomUUID();
       const existing = waiting.find((item) => item.id === id);
-      if (existing) return { queuedMessage: existing, queuedMessages: waiting, appended: false };
+      if (existing) {
+        chatSendReceiptsDb.recordAccepted(userId, scope, `queue:${id}`);
+        return { queuedMessage: existing, queuedMessages: waiting, appended: false };
+      }
       const queuedMessage = { ...message, id };
+      // A consumed queue item must not be resurrected by a lost-HTTP-ACK retry.
+      if (chatSendReceiptsDb.hasAccepted(userId, scope, `queue:${id}`)) return { queuedMessage, queuedMessages: waiting, appended: false };
       const queuedMessages = [...waiting, queuedMessage];
       writeStoredQueuedMessage(userId, scope, JSON.stringify(queuedMessages));
+      chatSendReceiptsDb.recordAccepted(userId, scope, `queue:${id}`);
       return { queuedMessage, queuedMessages, appended: waiting.length > 0 };
     })();
   },

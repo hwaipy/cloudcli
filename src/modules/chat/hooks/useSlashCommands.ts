@@ -115,12 +115,14 @@ export function useSlashCommands({
     }
 
     const parsedHistory = readCommandHistory(selectedProject.projectId);
-    return [...projectCommands].sort((commandA, commandB) => {
+    const commands: SlashCommand[] = [...projectCommands];
+    if (provider === 'codex' && !commands.some(command => command.name === '/goal')) commands.unshift({ name: '/goal', description: '原生 Goal：设置目标，或 pause / resume / clear', type: 'built-in', namespace: 'builtin' });
+    return commands.sort((commandA, commandB) => {
       const commandAUsage = parsedHistory[commandA.name] || 0;
       const commandBUsage = parsedHistory[commandB.name] || 0;
       return commandBUsage - commandAUsage;
     });
-  }, [projectCommands, selectedProject]);
+  }, [projectCommands, provider, selectedProject]);
 
   // Prop-scoped edits reset before children render, without a stale passive-effect frame.
   const resetInputs1 = [showCommandMenu];

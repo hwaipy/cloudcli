@@ -173,3 +173,19 @@ test('renaming a session other than the selected one leaves the selection untouc
   assert.equal(result.current.selectedSession, selectedBefore);
   assert.equal(result.current.projects[0].sessions?.[1].summary, 'Other renamed');
 });
+
+
+test('a slow rename updates both visible copies before acknowledgement and rolls back on refusal', async () => {
+  let complete!: (response: { ok: boolean; status: number }) => void;
+  renameSessionResponse.mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const result = await renderWithSelectedSession();
+  let pending!: Promise<boolean>;
+  act(() => { pending = result.current.renameSession('session-1', 'Visible immediately'); });
+  assert.equal(result.current.selectedSession?.summary, 'Visible immediately');
+  assert.equal(result.current.projects[0].sessions?.[0].summary, 'Visible immediately');
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); complete({ ok: false, status: 500 }); await pending; });
+  assert.equal(result.current.selectedSession?.summary, 'Original title');
+  assert.equal(result.current.projects[0].sessions?.[0].summary, 'Original title');
+  consoleError.mockRestore();
+});

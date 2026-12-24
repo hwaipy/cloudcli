@@ -244,7 +244,9 @@ test('every subscribed client is told to drop the superseded turns', async () =>
       anchorId: 'e-u2',
       content: 'replacement',
     }));
-    await settle();
+    // Await the event itself: under parallel builds, 30 ms is not a dispatch guarantee.
+    const deadline = Date.now() + 3000;
+    while (!socket.frames.some(frame => frame.kind === 'history_truncated') && Date.now() < deadline) await settle();
 
     const truncation = socket.frames.find((frame) => frame.kind === 'history_truncated');
     assert.ok(truncation, 'a history_truncated frame is emitted');

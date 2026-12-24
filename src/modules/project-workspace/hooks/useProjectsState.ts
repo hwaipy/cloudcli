@@ -1,10 +1,12 @@
 import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
 
+import { useCodexSessionShortcut } from '@/modules/project-workspace/hooks/useCodexSessionShortcut';
+import { mutateOptimistically, projectOptimisticResources, useOptimisticResources } from '@/shared/hooks/useOptimisticResources';
 import { api } from '@/shared/api';
 import { writeDraftText } from '@/shared/chatDrafts';
 import { isHubRuntime, getHubResourceBackend, registerHubResourceBackend } from '@/shared/utils';
-import type { ServerEvent, AppTab, LLMProvider, LoadingProgress, Project, ProjectSession, IsSessionProcessing } from '@/shared/types';
+import type { ServerEvent, AppTab, LLMProvider, Project, ProjectSession, IsSessionProcessing } from '@/shared/types';
 import { mergeProjectSelectionMetadata } from '@/modules/project-workspace/utils/projectSelectionMetadata';
 import { readSelectedProvider } from '@/shared/selectedProvider';
 
@@ -166,7 +168,7 @@ async function fetchProjectsFromEveryHubBackend(previous: Project[] = []): Promi
   const backendsResponse = await api.hub.backends({ signal: AbortSignal.timeout(15_000) });
   if (!backendsResponse.ok) throw new Error(`Hub backend list failed (${backendsResponse.status})`);
   const payload = await backendsResponse.json() as { backends?: Array<{ id?: unknown; name?: unknown; color?: unknown }> };
-  const backends = (payload.backends ?? []).filter((backend): backend is { id: string; name: string; color?: unknown } =>
+  const backends = (payload.backends ?? []).filter((backend): backend is { id: string; name: string; color?: unknown; online?: boolean } =>
     typeof backend.id === 'string' && typeof backend.name === 'string',
   );
   const projectPages = await Promise.all(backends.map(async (backend) => {
@@ -187,7 +189,7 @@ async function fetchProjectsFromEveryHubBackend(previous: Project[] = []): Promi
       })));
     } catch (error) {
       console.warn(`Could not load projects from Hub server ${backend.id}:`, error);
-      return previous.filter((project) => project.__hubBackendId === backend.id).map((project) => ({ ...project, __hubBackendName: backend.name + ' · 离线', __hubBackendColor: color }));
+      return previous.filter((project) => project.__hubBackendId === backend.id).map((project) => ({ ...project, __hubBackendName: backend.name + (backend.online === false ? ' · 离线' : ' · 连接异常'), __hubBackendColor: color }));
     }
   }));
   const projects = projectPages.flat();
@@ -426,7 +428,9 @@ export function useProjectsState({
   isMobile,
   isSessionProcessing,
 }: UseProjectsStateArgs) {
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [serverProjects, setProjects] = useState<Project[]>([]);
+  const optimisticResources = useOptimisticResources();
+  const projects = useMemo(() => projectOptimisticResources(serverProjects, optimisticResources), [serverProjects, optimisticResources]);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [selectedSession, setSelectedSession] = useState<ProjectSession | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>(readPersistedTab);
@@ -442,7 +446,6 @@ export function useProjectsState({
   // Mobile launches reveal the project drawer once; subsequent navigation controls dismissal.
   const [sidebarOpen, setSidebarOpen] = useState(isMobile);
   const [isLoadingProjects, setIsLoadingProjects] = useState(true);
-  const [loadingProgress, setLoadingProgress] = useState<LoadingProgress | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState('agents');
   const [externalMessageUpdate, setExternalMessageUpdate] = useState(0);
@@ -468,7 +471,6 @@ export function useProjectsState({
    */
   const [newSessionTrigger, setNewSessionTrigger] = useState(0);
 
-  const loadingProgressTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /**
    * Guards the one-time mount fetch below. `fetchProjects` is stable, so the
    * effect only ever re-runs because StrictMode remounts the tree in
@@ -491,8 +493,8 @@ export function useProjectsState({
   useLayoutEffect(() => { selectedSessionRef.current = selectedSession; }, [selectedSession]);
   const selectedProjectRef = useRef(selectedProject);
   useLayoutEffect(() => { selectedProjectRef.current = selectedProject; }, [selectedProject]);
-  const projectsRef = useRef(projects);
-  useLayoutEffect(() => { projectsRef.current = projects; }, [projects]);
+  const projectsRef = useRef(serverProjects);
+  useLayoutEffect(() => { projectsRef.current = serverProjects; }, [serverProjects]);
   const sessionIdRef = useRef(sessionId);
   useLayoutEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
   /** URL session id whose backend lookup already ran (or is in flight) — one attempt per id. */
@@ -777,23 +779,9 @@ export function useProjectsState({
         return;
       }
 
-      if (event.kind === 'loading_progress') {
-        if (loadingProgressTimeoutRef.current) {
-          clearTimeout(loadingProgressTimeoutRef.current);
-          loadingProgressTimeoutRef.current = null;
-        }
-
-        setLoadingProgress(event as unknown as LoadingProgress);
-
-        if (event.phase === 'complete') {
-          loadingProgressTimeoutRef.current = setTimeout(() => {
-            setLoadingProgress(null);
-            loadingProgressTimeoutRef.current = null;
-          }, 500);
-        }
-
-        return;
-      }
+      // Scans run independently on multiple backends; their counters are not
+      // a combined startup progress and must not repaint the workspace.
+      if (event.kind === 'loading_progress') return;
 
       if (event.kind !== 'session_upserted') {
         return;
@@ -912,15 +900,6 @@ export function useProjectsState({
 
     return subscribe(handleEvent);
   }, [isSessionProcessing, navigate, refreshProjectsSilently, sessionId, subscribe]);
-
-  useEffect(() => {
-    return () => {
-      if (loadingProgressTimeoutRef.current) {
-        clearTimeout(loadingProgressTimeoutRef.current);
-        loadingProgressTimeoutRef.current = null;
-      }
-    };
-  }, []);
 
   useEffect(() => {
     if (!sessionId) {
@@ -1103,6 +1082,8 @@ export function useProjectsState({
     [isMobile, navigate],
   );
 
+  useCodexSessionShortcut(projects,isLoadingProjects,project=>{setShowSettings(false);handleNewSession(project);});
+
   const handleSessionDelete = useCallback(
     (sessionIdToDelete: string) => {
       if (selectedSession?.id === sessionIdToDelete) {
@@ -1184,11 +1165,11 @@ export function useProjectsState({
       return false;
     }
 
-    const response = await api.renameSession(sessionIdToRename, trimmed);
-    if (!response.ok) {
-      console.error('[Workspace] Failed to rename session:', response.status);
-      return false;
-    }
+    let refused = false;
+    try {
+      await mutateOptimistically('session', sessionIdToRename, { title: trimmed }, async () => {
+        const response = await api.renameSession(sessionIdToRename, trimmed);
+        if (!response.ok) { refused = true; console.error('[Workspace] Failed to rename session:', response.status); throw new Error('Rename refused'); }
 
     setProjects((previousProjects) => {
       let changed = false;
@@ -1214,6 +1195,8 @@ export function useProjectsState({
       return { ...session, summary: trimmed };
     });
 
+      });
+    } catch (error) { if (refused) return false; throw error; }
     return true;
   }, []);
 
@@ -1287,7 +1270,7 @@ export function useProjectsState({
     () => ({
       projects,
       selectedProject,
-      selectedSession,
+      selectedSession: selectedSession && optimisticResources.get(`session:${selectedSession.id}`)?.title ? { ...selectedSession, summary: optimisticResources.get(`session:${selectedSession.id}`)!.title } : selectedSession,
       onProjectSelect: handleProjectSelect,
       onSessionSelect: handleSessionSelect,
       onNewSession: handleNewSession,
@@ -1295,7 +1278,7 @@ export function useProjectsState({
       onLoadMoreSessions: loadMoreProjectSessions,
       onProjectDelete: handleProjectDelete,
       isLoading: isLoadingProjects,
-      loadingProgress,
+      loadingProgress: null,
       onRefresh: handleSidebarRefresh,
       onShowSettings: () => setShowSettings(true),
       showSettings,
@@ -1304,6 +1287,7 @@ export function useProjectsState({
       isMobile,
     }),
     [
+      optimisticResources,
       handleNewSession,
       handleProjectDelete,
       handleProjectSelect,
@@ -1313,7 +1297,6 @@ export function useProjectsState({
       handleSidebarRefresh,
       isLoadingProjects,
       isMobile,
-      loadingProgress,
       projects,
       settingsInitialTab,
       selectedProject,
@@ -1325,11 +1308,10 @@ export function useProjectsState({
   return {
     projects,
     selectedProject,
-    selectedSession,
+    selectedSession: selectedSession && optimisticResources.get(`session:${selectedSession.id}`)?.title ? { ...selectedSession, summary: optimisticResources.get(`session:${selectedSession.id}`)!.title } : selectedSession,
     activeTab,
     sidebarOpen,
     isLoadingProjects,
-    loadingProgress,
     showSettings,
     settingsInitialTab,
     externalMessageUpdate,

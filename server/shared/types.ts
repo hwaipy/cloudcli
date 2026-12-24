@@ -687,6 +687,8 @@ export type ProviderRuntimeContext = {
   getProviderModels(): Promise<ProviderModelsDefinition>;
   normalizeMessage(raw: unknown, sessionId: string | null): NormalizedMessage[];
   isProviderInstalled(): Promise<boolean>;
+  /** Lets native goal activation yield to inputs queued in the host UI during initialization. */
+  hasPendingUserInput?(sessionId: string): boolean;
   /**
    * Builds the SDK query for a run. Production leaves this unset and the
    * runtime uses the SDK's own; tests supply a scripted stream so the hold
@@ -1743,3 +1745,43 @@ export type ClaudeLocalCommandPayload = {
 //----------------- SESSION LIST ORGANIZATION ------------
 /** Mutually exclusive filing states; moving a session never deletes its transcript. */
 export type SessionListState = 'project' | 'stashed' | 'archived';
+
+//----------------- NATIVE CODEX GOALS ------------
+
+/** Persisted Codex App Server Goal state; lifecycle and usage are authoritative native values. */
+export type CodexGoal = {
+  threadId: string; objective: string; status: 'active' | 'paused' | 'blocked' | 'usageLimited' | 'budgetLimited' | 'complete';
+  tokenBudget: number | null; tokensUsed: number; timeUsedSeconds: number; createdAt: number; updatedAt: number;
+};
+
+/** Compact Goal observation for Active metadata. Unknown is distinct from confirmed absence;
+ * checkedAt is a successful observation time, never the time the catalog was polled. */
+export type GoalSyncMetadata = { state: CodexGoal['status'] | 'none' | 'unknown'; checkedAt: number | null; stale: boolean };
+
+//----------------- CENTRALIZED SESSION BACKUP ------------
+/** Legacy backend snapshot descriptor retained for compatibility with the source export API. Hub-only backups do not use this protocol. */
+export type BackupManifest = { version: 1; createdAt: string; files: Array<{ path: string; size: number; chunks: string[] }>; warnings: string[] };
+/** Administrator-controlled global backup policy. Bandwidth limits apply to the single sequential worker, in MiB/s; remote is an rclone repository location, never a shell command. */
+export type BackupSettings = { enabled: boolean; intervalMinutes: number; uploadMiBps: number; stagingGiB: number; remote: string };
+/** Durable status reported by independent workers; cloud timestamps advance only after a successful restic snapshot. */
+export type BackupState = { phase: 'idle' | 'collecting' | 'uploading' | 'error'; startedAt?: string; finishedAt?: string; lastCloudSuccess?: string; error?: string; transferredBytes: number; pending?: boolean; snapshot?: HubArchiveBackupSnapshot; cloudCursor?: number; progress?: { updatedAt: string; processedBytes?: number; totalBytes?: number; filesDone?: number; totalFiles?: number; secondsRemaining?: number; transferBytes?: number; transferBytesPerSecond?: number; transferUpdatedAt?: string; lastTransferAt?: string; committing?: boolean } };
+/** Hub-only worker input: local archive directory, policy and sanitized metadata. Contains no backend URLs, keys or account assertions. */
+export type BackupWorkerInput = { directory: string; archiveDirectory: string; settings: BackupSettings; hubMetadata?: Record<string, unknown> };
+
+//----------------- HUB MESSAGE REPLICATION ------------
+/** Immutable chunk manifest uploaded by a registered backend. Owner is the Hub
+ * identity mapping, never a backend-local numeric account. Missing attachments
+ * remain explicit so a partial historical archive is never reported complete. */
+export type MessageArchiveManifest = {
+  sessionId: string; ownerId: string | null; revision: string;
+  metadata: Record<string, unknown>;
+  files: Record<string, { chunks: string[]; bytes: number }>;
+  missingAttachments: string[];
+};
+
+/** Frozen Hub archive cursor, local coverage and referenced object inventory recorded with each cloud restore point. No backend connection is consulted. */
+export type HubArchiveBackupSnapshot = { version: 1; cursor: number; capturedAt: string; objects: number; bytes: number; publishers: Array<{ backend: string; seen: number; total: number; completed: number }>; missingAttachmentSessions: number; warnings: string[] };
+
+//----------------- NOTIFICATION READ RECEIPTS ------------
+/** Account-scoped notification reconciliation targets; cursor is the rendered Hub history checkpoint, never an optimistic latest value. */
+export type NotificationReadTarget = { backendId: string; sessionId: string; cursor?: number; historyRevision?: string };

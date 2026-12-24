@@ -114,7 +114,8 @@
     "tasks": "Aufgaben",
     "notifications": "Benachrichtigungen",
     "plugins": "Plugins",
-    "about": "Info"
+    "about": "Info",
+    "performance": "Performance"
   },
   "notifications": {
     "title": "Benachrichtigungen",

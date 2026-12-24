@@ -84,6 +84,9 @@ export class ChatSessionWriter {
     this.providerSessionId = options.providerSessionId;
   }
 
+  /** Detach a closed view without interrupting the provider or Hub replication. */
+  removeConnection(connection: RealtimeClientConnection): void { this.connections.delete(connection); }
+
   send(data: unknown): void {
     const record = readObjectRecord(data);
     if (!record || typeof record.kind !== 'string') {

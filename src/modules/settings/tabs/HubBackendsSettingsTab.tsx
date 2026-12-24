@@ -97,11 +97,14 @@ export default function HubBackendsSettingsTab({ canManage = true, renderSetting
     const form = new FormData(event.currentTarget);
     setPending(true);
     setError('');
+    const nextName = String(form.get('name')), nextColor = String(form.get('color'));
+    setBackends(previous => previous.map(row => row.id === backend.id ? { ...row, name: nextName, color: nextColor } : row));
     try {
-      await readApiJson(await api.hub.updateBackend(backend.id, String(form.get('name')), String(form.get('color'))));
+      await readApiJson(await api.hub.updateBackend(backend.id, nextName, nextColor));
       await loadBackends();
       await paletteOps.refreshProjects();
     } catch (caught) {
+      setBackends(previous => previous.map(row => row.id === backend.id ? backend : row));
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setPending(false);

@@ -13,7 +13,6 @@ export default function SidebarProjectList({
   selectedProject,
   selectedSession,
   isLoading,
-  loadingProgress,
   isProjectExpanded,
   activeRename,
   initialSessionsLoaded,
@@ -54,7 +53,6 @@ export default function SidebarProjectList({
   const state = (
     <SidebarProjectsState
       isLoading={isLoading}
-      loadingProgress={loadingProgress}
       projectsCount={projects.length}
       filteredProjectsCount={filteredProjects.length}
       t={t}
@@ -68,7 +66,7 @@ export default function SidebarProjectList({
     return () => window.removeEventListener('cloudcli-desktop-ready', updateTitle);
   }, [pageTitle, selectedProject, selectedSession]);
 
-  const showProjects = !isLoading && projects.length > 0 && filteredProjects.length > 0;
+  const showProjects = projects.length > 0 && filteredProjects.length > 0;
 
   return (
       <div className="pb-safe-area-inset-bottom md:space-y-1">

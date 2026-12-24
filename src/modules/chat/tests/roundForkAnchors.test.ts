@@ -22,3 +22,14 @@ test('Claude uses the last assistant UUID, keeping the answer rather than only t
   const result = withRoundForkAnchors([user('user-1'), answer({ transcriptAnchorId: 'assistant-1' }), answer({ transcriptAnchorId: 'assistant-2' }), user('user-2'), answer({ isStreaming: true })], 'claude', true);
   expect(result.map(message => message.forkAnchorId)).toEqual([undefined, undefined, 'assistant-2', undefined, undefined]);
 });
+
+
+test('Revert is available after an older complete Codex answer, never the newest round or Claude', () => {
+  const messages = [user('a'), answer(), user('b'), answer()];
+  const result = withRoundForkAnchors(messages, 'codex', false);
+  expect(result.map(row => row.revertAnchorId)).toEqual([undefined, 'a', undefined, undefined]);
+  expect(withRoundForkAnchors(messages, 'codex', false)[1]).toBe(result[1]);
+  expect(withRoundForkAnchors(messages, 'claude', false).every(row => !row.revertAnchorId)).toBe(true);
+  expect(withRoundForkAnchors(messages.slice(0, 2), 'codex', false)[1].revertAnchorId).toBeUndefined();
+  expect(withRoundForkAnchors([user('a'), user('a'), answer()], 'codex', false)[2].revertAnchorId).toBeUndefined();
+});

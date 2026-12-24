@@ -133,7 +133,8 @@
     "browser": "Browser",
     "notifications": "Notifikasi",
     "plugins": "Plugin",
-    "about": "Tentang"
+    "about": "Tentang",
+    "performance": "Performance"
   },
   "notifications": {
     "title": "Notifikasi",

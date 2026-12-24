@@ -1,6 +1,8 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 
-import type { SessionListState,SessionUpsertedEvent } from '@/shared/types.js';
+import { recordMessageReplication, requestMessageReplication } from '@/modules/message-sync/index.js';
+import type { LLMProvider,SessionListState,SessionUpsertedEvent } from '@/shared/types.js';
 import { sessionOwnerScope } from '@/modules/access/index.js';
 import { projectsDb,sessionsDb } from '@/modules/database/index.js';
 import { generateDisplayName } from '@/modules/projects/index.js';
@@ -28,7 +30,7 @@ async function buildSessionUpsertedEvent(
   // existed — both lookups land on the same row anyway.
   const row = sessionsDb.getSessionByProviderSessionId(sessionIdOrProviderSessionId)
     ?? sessionsDb.getSessionById(sessionIdOrProviderSessionId);
-  if (!row || row.isArchived || row.isStashed) {
+  if (!row || row.isArchived || row.isStashed || row.side_chat_parent_id) {
     return null;
   }
 
@@ -121,4 +123,13 @@ export function broadcastSessionListStateChanged(sessionId: string, state: Sessi
 /** Projects notifies all authorized clients even when a moved folder has no sessions. */
 export function broadcastProjectListStateChanged(projectId: string, ownerUserId: number | null, state: SessionListState): void {
   sendToConnectedClients([{ ownerUserId, payload: JSON.stringify({ kind: 'project_list_state_changed', projectId, state, timestamp: new Date().toISOString() }) }]);
+}
+
+/** Providers notify every authorized client after a history-only revert; no removed transcript is broadcast. */
+export function broadcastSessionHistoryReverted(sessionId: string): void {
+  const row = sessionsDb.getSessionById(sessionId);
+  if (!row) return;
+  const event={kind:'history_reverted' as const,sessionId,id:randomUUID(),provider:row.provider as LLMProvider,timestamp:new Date().toISOString()};
+  recordMessageReplication(event,event); requestMessageReplication(sessionId);
+  sendToConnectedClients([{ ownerUserId: row.owner_user_id ?? null, payload: JSON.stringify(event) }]);
 }

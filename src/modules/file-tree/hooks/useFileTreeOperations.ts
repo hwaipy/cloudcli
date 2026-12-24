@@ -1,7 +1,8 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import JSZip from 'jszip';
 
+import type { useOptimisticFileTree } from '@/modules/file-tree/hooks/useOptimisticFileTree';
 import { api } from '@/shared/api';
 import type { FileTreeNode,Project } from '@/shared/types';
 
@@ -21,7 +22,8 @@ export type DeleteConfirmation = {
 
 export type UseFileTreeOperationsOptions = {
   selectedProject: Project | null;
-  onRefresh: () => void;
+  onRefresh: () => Promise<void> | void;
+  runOptimistic?: ReturnType<typeof useOptimisticFileTree>['run'];
   showToast: (message: string, type: 'success' | 'error') => void;
 };
 
@@ -63,6 +65,7 @@ export type UseFileTreeOperationsResult = {
 export function useFileTreeOperations({
   selectedProject,
   onRefresh,
+  runOptimistic,
   showToast,
 }: UseFileTreeOperationsOptions): UseFileTreeOperationsResult {
   const { t } = useTranslation();
@@ -97,6 +100,12 @@ export function useFileTreeOperations({
     return null;
   }, [t]);
 
+  const pendingOperationCount = useRef(0);
+  const runChange = useCallback<NonNullable<UseFileTreeOperationsOptions['runOptimistic']>>(async (edit, write, reconcile) => {
+    if (runOptimistic) await runOptimistic(edit, write, reconcile);
+    else { await write(); await reconcile(); }
+  }, [runOptimistic]);
+
   // Rename operations
   const handleStartRename = useCallback((item: FileTreeNode) => {
     setRenamingItem(item);
@@ -123,8 +132,11 @@ export function useFileTreeOperations({
       return;
     }
 
+    handleCancelRename();
+    pendingOperationCount.current++;
     setOperationLoading(true);
     try {
+      await runChange({ projectId: selectedProject.projectId, path: renamingItem.path, node: { ...renamingItem, name: renameValue, path: renamingItem.path.slice(0, renamingItem.path.lastIndexOf('/') + 1) + renameValue } }, async () => {
       const response = await api.renameFile(selectedProject.projectId, {
         oldPath: renamingItem.path,
         newName: renameValue,
@@ -135,15 +147,16 @@ export function useFileTreeOperations({
         throw new Error(data.error || 'Failed to rename');
       }
 
+      }, onRefresh);
       showToast(t('fileTree.toast.renamed', 'Renamed successfully'), 'success');
-      onRefresh();
-      handleCancelRename();
+
     } catch (err) {
       showToast((err as Error).message, 'error');
     } finally {
-      setOperationLoading(false);
+      pendingOperationCount.current--;
+      setOperationLoading(pendingOperationCount.current > 0);
     }
-  }, [renamingItem, renameValue, selectedProject, validateFilename, showToast, t, onRefresh, handleCancelRename]);
+  }, [runChange, renamingItem, renameValue, selectedProject, validateFilename, showToast, t, onRefresh, handleCancelRename]);
 
   // Delete operations
   const handleStartDelete = useCallback((item: FileTreeNode) => {
@@ -158,8 +171,11 @@ export function useFileTreeOperations({
     const { item } = deleteConfirmation;
     if (!item || !selectedProject) return;
 
+    handleCancelDelete();
+    pendingOperationCount.current++;
     setOperationLoading(true);
     try {
+      await runChange({ projectId: selectedProject.projectId, path: item.path }, async () => {
       const response = await api.deleteFile(selectedProject.projectId, {
         path: item.path,
         type: item.type,
@@ -170,20 +186,21 @@ export function useFileTreeOperations({
         throw new Error(data.error || 'Failed to delete');
       }
 
+      }, onRefresh);
       showToast(
         item.type === 'directory'
           ? t('fileTree.toast.folderDeleted', 'Folder deleted')
           : t('fileTree.toast.fileDeleted', 'File deleted'),
         'success'
       );
-      onRefresh();
-      handleCancelDelete();
+
     } catch (err) {
       showToast((err as Error).message, 'error');
     } finally {
-      setOperationLoading(false);
+      pendingOperationCount.current--;
+      setOperationLoading(pendingOperationCount.current > 0);
     }
-  }, [deleteConfirmation, selectedProject, showToast, t, onRefresh, handleCancelDelete]);
+  }, [runChange, deleteConfirmation, selectedProject, showToast, t, onRefresh, handleCancelDelete]);
 
   // Create operations
   const handleStartCreate = useCallback((parentPath: string, type: 'file' | 'directory') => {
@@ -209,8 +226,11 @@ export function useFileTreeOperations({
       return;
     }
 
+    handleCancelCreate();
+    pendingOperationCount.current++;
     setOperationLoading(true);
     try {
+      await runChange({ projectId: selectedProject.projectId, path: newItemParent.replace(/\/$/, '') + '/' + newItemName, parent: newItemParent, node: { name: newItemName, path: newItemParent.replace(/\/$/, '') + '/' + newItemName, type: newItemType, ...(newItemType === 'directory' ? { children: [] } : {}) } }, async () => {
       const response = await api.createFile(selectedProject.projectId, {
         path: newItemParent,
         type: newItemType,
@@ -222,20 +242,21 @@ export function useFileTreeOperations({
         throw new Error(data.error || 'Failed to create');
       }
 
+      }, onRefresh);
       showToast(
         newItemType === 'file'
           ? t('fileTree.toast.fileCreated', 'File created successfully')
           : t('fileTree.toast.folderCreated', 'Folder created successfully'),
         'success'
       );
-      onRefresh();
-      handleCancelCreate();
+
     } catch (err) {
       showToast((err as Error).message, 'error');
     } finally {
-      setOperationLoading(false);
+      pendingOperationCount.current--;
+      setOperationLoading(pendingOperationCount.current > 0);
     }
-  }, [selectedProject, newItemParent, newItemType, newItemName, validateFilename, showToast, t, onRefresh, handleCancelCreate]);
+  }, [runChange, selectedProject, newItemParent, newItemType, newItemName, validateFilename, showToast, t, onRefresh, handleCancelCreate]);
 
   // Copy path to clipboard
   const handleCopyPath = useCallback((item: FileTreeNode) => {
@@ -324,6 +345,7 @@ export function useFileTreeOperations({
   const handleDownload = useCallback(async (item: FileTreeNode) => {
     if (!selectedProject) return;
 
+    pendingOperationCount.current++;
     setOperationLoading(true);
     try {
       if (item.type === 'directory') {
@@ -336,7 +358,8 @@ export function useFileTreeOperations({
     } catch (err) {
       showToast((err as Error).message, 'error');
     } finally {
-      setOperationLoading(false);
+      pendingOperationCount.current--;
+      setOperationLoading(pendingOperationCount.current > 0);
     }
   }, [downloadFolderAsZip, downloadSingleFile, selectedProject, showToast]);
 

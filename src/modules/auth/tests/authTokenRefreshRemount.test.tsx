@@ -282,3 +282,18 @@ test('a root-mounted Hub restores the old login and skips backend onboarding', a
     delete hubWindow.__CLOUDCLI_HUB__;
   }
 });
+
+test('an existing valid login upgrades once to a permanent token without remounting the workspace', async () => {
+  const legacy=makeToken(nowSeconds());localStorage.setItem('auth-token:hub',legacy);
+  const encode=(value:unknown)=>Buffer.from(JSON.stringify(value)).toString('base64url');
+  const permanent=`${encode({alg:'HS256',typ:'JWT'})}.${encode({userId:1,username:'triage',iat:nowSeconds()})}.signature`;
+  const original=globalThis.fetch;let refreshes=0;
+  vi.stubGlobal('fetch',vi.fn(async(url:string,init?:RequestInit)=>{
+    if(url==='/hub/auth/refresh'){refreshes++;return new Response(JSON.stringify({token:permanent}),{status:200,headers:{'Content-Type':'application/json'}});}
+    return original(url,init);
+  }));
+  renderApp();await screen.findByText('workspace');
+  await waitFor(()=>assert.equal(localStorage.getItem('auth-token:hub'),permanent));
+  await act(async()=>{window.dispatchEvent(new Event('focus'));await new Promise(resolve=>setTimeout(resolve,20));});
+  assert.equal(refreshes,1);assert.equal(workspaceMounts,1);assert.equal(loadingPasses,1);
+});

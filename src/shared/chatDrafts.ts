@@ -283,6 +283,7 @@ export async function appendQueuedMessage(
   scope: string,
   message: StoredQueuedMessage,
 ): Promise<{ queuedMessage: StoredQueuedMessage; queuedMessages: StoredQueuedMessage[]; appended: boolean }> {
+  const accountAtRequest = mirrorStorageKey();
   const revisionAtRequest = queueRevisions.get(scope) ?? 0;
   const result = await sendQueueRequest(scope, async () => {
     const response = await api.user.appendQueuedMessage(scope, message);
@@ -308,6 +309,7 @@ export async function appendQueuedMessage(
       appended: payload?.appended === true,
     };
   });
+  if (accountAtRequest !== mirrorStorageKey()) return result;
   const changedWhileWaiting = (queueRevisions.get(scope) ?? 0) !== revisionAtRequest;
   const queuedMessages = changedWhileWaiting
     ? [...readQueuedMessages(scope).filter((item) => item.id !== result.queuedMessage.id), result.queuedMessage]

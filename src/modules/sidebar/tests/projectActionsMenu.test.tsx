@@ -174,7 +174,7 @@ for (const compact of [false, true]) {
         assert.ok(contextual.every(item => !['展开项目', '收起项目', 'tooltips.addToFavorites', 'tooltips.removeFromFavorites', '查看项目路径'].includes(item.label ?? '')));
         const infoIndex = contextual.findIndex(item => item.label === '项目信息');
         assert.ok(infoIndex > contextual.findIndex(item => item.label === 'projects.edit'));
-        const stashIndex = contextual.findIndex(item => item.label === '移至 Stashed');
+        const stashIndex = contextual.findIndex(item => item.label === '挂起项目');
         if (stashIndex >= 0) assert.ok(infoIndex < stashIndex);
         fireEvent.keyDown(window, { key: 'Escape' });
         fireEvent.click(screen.getByRole('button', { name: 'project one: projects.actions' }));

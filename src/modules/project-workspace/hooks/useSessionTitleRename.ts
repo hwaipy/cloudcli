@@ -93,7 +93,7 @@ export function useSessionTitleRename({
       return;
     }
 
-    setDraft({ ...activeDraft, isSaving: true });
+    setDraft(null);
     try {
       const renamed = await onRenameSession(targetSessionId, trimmed);
       if (!renamed) {
@@ -105,7 +105,7 @@ export function useSessionTitleRename({
     } finally {
       // Only close this session's editor; a draft opened for another session
       // while the save was in flight belongs to that session.
-      setDraft((previous) => (previous?.sessionId === targetSessionId ? null : previous));
+      // The editor closed optimistically; a subsequently opened draft belongs to the user.
     }
   }, [activeDraft, currentTitle, onRenameSession, t]);
 

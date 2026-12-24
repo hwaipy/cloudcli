@@ -16,7 +16,7 @@ import { createLayeredHistoryService } from '@/modules/providers/services/layere
 import { providerCapabilitiesService } from '@/modules/providers/services/provider-capabilities.service.js';
 import { sessionAutoTitleService } from '@/modules/providers/services/session-auto-title.service.js';
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
-import { broadcastSessionListStateChanged,broadcastSessionUpserted,chatRunRegistry,liveToolHistory } from '@/modules/websocket/index.js';
+import { broadcastSessionHistoryReverted,broadcastSessionListStateChanged,broadcastSessionUpserted,chatRunRegistry,liveToolHistory } from '@/modules/websocket/index.js';
 import { AppError,sliceTailPage } from '@/shared/utils.js';
 
 /**
@@ -151,6 +151,10 @@ const layeredHistory = createLayeredHistoryService((sessionId): Promise<FetchHis
 
 export const sessionsService = {
   /** Complete prose with on-demand, versioned tool and image payloads. */
+  exportMessageArchive(sessionId: string) { return layeredHistory.archive(sessionId); },
+  isOutlineUnchanged(sessionId: string, revision: string) {
+    return layeredHistory.matchesRevision(sessionId, revision);
+  },
   async fetchOutline(sessionId: string): Promise<FetchHistoryResult> {
     try {
       const outline=await layeredHistory.outline(sessionId);
@@ -308,6 +312,8 @@ export const sessionsService = {
     initialMessage: string,
     permissionMode?: string,
     model?: string,
+    sideChatParentId?: string,
+    clientSessionId?: string,
   ): CreateAppSessionResult {
     const normalizedProjectPath = projectPath.trim();
     if (!normalizedProjectPath) {
@@ -317,7 +323,19 @@ export const sessionsService = {
       });
     }
 
-    const sessionId = randomUUID();
+    if (sideChatParentId) {
+      const parent = sessionsDb.getSessionById(sideChatParentId);
+      if (!parent || parent.side_chat_parent_id || parent.project_path !== normalizedProjectPath || parent.provider !== provider) throw new AppError('侧聊必须属于同一项目和服务商的主会话。', { code: 'INVALID_SIDE_CHAT_PARENT', statusCode: 400 });
+      const existing = sessionsDb.getOpenSideChat(sideChatParentId);
+      if (existing) return { sessionId: existing.session_id, provider, projectPath: normalizedProjectPath, sessionName: existing.custom_name || '侧聊' };
+    }
+    if (clientSessionId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientSessionId)) throw new AppError('Invalid client session ID.', { code: 'INVALID_SESSION_ID', statusCode: 400 });
+    const previous = clientSessionId ? sessionsDb.getSessionById(clientSessionId) : null;
+    if (previous) {
+      if (previous.provider !== provider || previous.project_path !== normalizedProjectPath || (previous.side_chat_parent_id ?? undefined) !== sideChatParentId) throw new AppError('Session ID already belongs to another conversation.', { code: 'SESSION_ID_CONFLICT', statusCode: 409 });
+      return { sessionId: previous.session_id, provider, projectPath: normalizedProjectPath, sessionName: previous.custom_name || buildCloudCliSessionName(initialMessage) };
+    }
+    const sessionId = clientSessionId ?? randomUUID();
     const sessionName = buildCloudCliSessionName(initialMessage);
     if (permissionMode !== undefined
       && !providerCapabilitiesService.getProviderCapabilities(provider).permissionModes.includes(permissionMode)) {
@@ -327,7 +345,8 @@ export const sessionsService = {
       });
     }
     sessionsDb.createAppSession(sessionId, provider, normalizedProjectPath, sessionName, permissionMode);
-    void sessionAutoTitleService.schedule(sessionId, provider, initialMessage, sessionName, model);
+    if (sideChatParentId) sessionsDb.bindSideChat(sessionId, sideChatParentId);
+    else void sessionAutoTitleService.schedule(sessionId, provider, initialMessage, sessionName, model);
 
     return {
       sessionId,
@@ -335,6 +354,49 @@ export const sessionsService = {
       projectPath: normalizedProjectPath,
       sessionName,
     };
+  },
+
+  /** Parent-owned side-chat endpoints use this service; files and native threads are never removed here. */
+  getSideChat(parentId: string) {
+    const side = sessionsDb.getOpenSideChat(parentId);
+    return side ? { id: side.session_id, provider: side.provider, model: side.model } : null;
+  },
+
+  adoptSideChat(parentId: string, childId: string): void {
+    const parent = sessionsDb.getSessionById(parentId);
+    const child = sessionsDb.getSessionById(childId);
+    if (!parent || !child || parentId === childId || parent.side_chat_parent_id || child.side_chat_closed_at || (parent.owner_user_id !== child.owner_user_id && child.side_chat_parent_id !== parentId) || parent.project_path !== child.project_path || parent.provider !== child.provider || (child.side_chat_parent_id && child.side_chat_parent_id !== parentId)) throw new AppError('侧聊不能转移到其他会话。', { code: 'INVALID_SIDE_CHAT_PARENT', statusCode: 409 });
+    const open = sessionsDb.getOpenSideChat(parentId);
+    if (open && open.session_id !== childId) throw new AppError('主会话已有侧聊。', { code: 'SIDE_CHAT_EXISTS', statusCode: 409 });
+    sessionsDb.bindSideChat(childId, parentId);
+    broadcastSessionListStateChanged(childId, sessionsDb.getSessionListState(childId) ?? 'project');
+  },
+
+  async closeSideChat(parentId: string, childId: string): Promise<void> {
+    const child = sessionsDb.getSessionById(childId);
+    if (!child || child.side_chat_parent_id !== parentId) throw new AppError('侧聊不属于此会话。', { code: 'INVALID_SIDE_CHAT_PARENT', statusCode: 409 });
+    sessionsDb.closeSideChat(childId);
+    await providerRegistry.resolveProvider(child.provider as LLMProvider).runtime.abort(childId);
+    chatRunRegistry.completeRun(childId, { exitCode: 130, aborted: true });
+    broadcastSessionListStateChanged(childId, sessionsDb.getSessionListState(childId) ?? 'project');
+  },
+
+  /** Reverts idle provider history in place; files and the application session identity stay unchanged. */
+  async revertSessionById(sessionId: string, keepThroughId: string): Promise<void> {
+    const session = sessionsDb.getSessionById(sessionId);
+    if (!session) throw new AppError('会话不存在。', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
+    const provider = providerRegistry.resolveProvider(session.provider as LLMProvider);
+    if (!provider.sessions.revertSession) throw new AppError('此服务商不支持原生 Revert。', { code: 'REVERT_NOT_SUPPORTED', statusCode: 409 });
+    await chatRunRegistry.mutateIdleHistory(sessionId, async () => {
+      if ((provider.runtime.listBackgroundWork?.() ?? []).some(work => work.sessionId === sessionId)) {
+        throw new AppError('会话有后台任务，不能 Revert。', { code: 'RUN_IN_PROGRESS', statusCode: 409 });
+      }
+      await provider.sessions.revertSession!(sessionId, keepThroughId);
+      sessionHistoryCache.invalidate(sessionId);
+    }, () => {
+      broadcastSessionHistoryReverted(sessionId);
+      void broadcastSessionUpserted(sessionId);
+    });
   },
 
   /**
@@ -648,7 +710,7 @@ export const sessionsService = {
       createdAt: session.created_at ?? null,
       updatedAt: session.updated_at ?? null,
       lastActivity: session.last_user_message_at ?? session.created_at ?? null,
-      isArchived: Boolean(session.isArchived),
+      isArchived: sessionsDb.getSessionListState(session.session_id) === 'archived',
       project: project && projectPath
         ? {
             projectId: project.project_id,
@@ -694,6 +756,24 @@ export const sessionsService = {
         isProjectArchived: Boolean(project?.isArchived),
       };
     });
+  },
+
+  /** Queue admission rejects writes even when an older browser still exposes a composer. */
+  assertSessionCanChat(sessionId: string): void {
+    if (sessionsDb.getSessionById(sessionId)?.side_chat_closed_at) throw new AppError('此侧聊已关闭。', { code: 'SIDE_CHAT_CLOSED', statusCode: 409 });
+    if (sessionsDb.getSessionListState(sessionId) === 'archived') {
+      throw new AppError('Archived sessions are read-only. Move the session to Active before chatting.', {
+        code: 'SESSION_ARCHIVED', statusCode: 409,
+      });
+    }
+  },
+
+  /** WebSocket and durable queue acceptance restore only the conversation being used. */
+  activateSessionForChat(sessionId: string): void {
+    sessionsService.assertSessionCanChat(sessionId);
+    if (sessionsDb.getSessionListState(sessionId) === 'stashed') {
+      sessionsService.setSessionListState(sessionId, 'project');
+    }
   },
 
   /** Sidebar moves are metadata-only and preserve history, drafts and in-flight work. */

@@ -15,6 +15,18 @@ const noDrafts: UserDependencies['drafts'] = {
   deleteDraft: () => undefined,
 };
 
+test('queue admission rejects archived conversations before persisting or activating them', () => {
+  let persisted = false;
+  let accepted = false;
+  const service = createUserService(createDependencies({
+    beforeQueuedMessageAccepted: () => { throw new Error('SESSION_ARCHIVED'); },
+    onQueuedMessageAccepted: () => { accepted = true; },
+    drafts: { ...noDrafts, appendQueuedMessage: (...args) => { persisted = true; return noDrafts.appendQueuedMessage(...args); } },
+  }));
+  assert.throws(() => service.appendQueuedMessage(1, 'archived', { content: 'blocked' }), /SESSION_ARCHIVED/);
+  assert.equal(persisted, false); assert.equal(accepted, false);
+});
+
 function createDependencies(overrides: Partial<UserDependencies> = {}): UserDependencies {
   return {
     users: {

@@ -152,6 +152,22 @@ test('a queued message stays pending while its session is busy', async () => {
   });
 });
 
+test('archiving pauses an existing queue without discarding it; running from Stashed reactivates the session', async () => {
+  await withIsolatedDatabase(async userId => {
+    sessionDraftsDb.appendQueuedMessage(userId, SESSION_ID, { content: 'keep this pending', attachments: [] });
+    sessionsDb.updateSessionListState(SESSION_ID, 'archived');
+    const runs: RunCall[] = [];
+    assert.equal(await dispatchQueuedMessages(createRuntime(runs)), 0);
+    assert.equal(runs.length, 0);
+    assert.equal(sessionDraftsDb.listQueuedMessages().length, 1);
+    sessionsDb.updateSessionListState(SESSION_ID, 'stashed');
+    assert.equal(await dispatchQueuedMessages(createRuntime(runs)), 1);
+    assert.equal(runs.length, 1);
+    assert.equal(sessionsDb.getSessionListState(SESSION_ID), 'project');
+    assert.equal(sessionDraftsDb.listQueuedMessages().length, 0);
+  });
+});
+
 test('a queued message waits for background work its session\'s last turn left running', async () => {
   await withIsolatedDatabase(async (userId) => {
     sessionDraftsDb.saveDraft(userId, SESSION_ID, {

@@ -13,7 +13,10 @@ import { AppError } from '@/shared/utils.js';
 import type { AnyRecord, ProjectRepositoryRow, CodexProcessLaunch } from '@/shared/types.js';
 
 import { executeIsolationDocker, spawnIsolationDocker, isolationDockerArgs } from './isolation-docker.service.js';
+import { readIsolationMountGrants } from './isolation-mount-grants.service.js';
+import { scanIsolationMount } from './isolation-mount-scan.service.js';
 import { ensureIsolationImage } from './isolation-image.service.js';
+import { ensureIsolationCodex } from './isolation-codex.service.js';
 import { importLegacyIsolation } from './isolation-migration.service.js';
 import { isolationHistoryManifestScript, isolationHistoryFileScript, parseIsolationHistoryManifest, publishIsolationHistorySnapshot } from './history-snapshot.service.js';
 import { waitForContainerProxy } from './isolation-ssh-initialization.service.js';
@@ -22,7 +25,7 @@ import { startIsolationEgress } from './egress-proxy.service.js';
 
 const POLICY = '2';
 const PACKAGE_CAPABILITIES = ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETUID', 'SETGID', 'SETFCAP', 'KILL'];
-const preparing = new Map<string, Promise<string>>();
+const preparing = new Map<string, Promise<{ name: string; root: string }>>();
 const snapshotExports = new Map<string, Promise<string[]>>();
 let egress: Promise<unknown> | undefined;
 const users = new Map<string, number>();
@@ -69,26 +72,7 @@ export async function validateIsolationPath(projectPath: string): Promise<string
     const point = line.split(' ')[4]?.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
     if (point && point.startsWith(root + '/')) throw failure('Project contains a nested filesystem mount. Remove it before enabling strict isolation.');
   }
-  let count = 0;
-  const links = new Map<string, { seen: number; total: number }>();
-  async function walk(directory: string): Promise<void> {
-    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
-      if (++count > 250_000) throw failure('Project is too large for the strict mount safety check.');
-      const filename = path.join(directory, entry.name);
-      const stat = await fs.lstat(filename);
-      if (stat.isSymbolicLink()) continue; // The container resolves links in its own mount namespace.
-      if (stat.isSocket() || stat.isBlockDevice() || stat.isCharacterDevice() || stat.isFIFO()) throw failure('Project contains a socket, device or FIFO; strict isolation cannot expose host service endpoints.');
-      if (stat.isFile() && stat.nlink > 1) {
-        const key = `${stat.dev}:${stat.ino}`;
-        const entry = links.get(key) ?? { seen: 0, total: stat.nlink };
-        entry.seen += 1; links.set(key, entry);
-      }
-      if (entry.name === '.git' && stat.isFile()) throw failure('External Git worktree metadata is not supported in strict isolation yet.');
-      if (stat.isDirectory()) await walk(filename);
-    }
-  }
-  await walk(root);
-  if ([...links.values()].some((entry) => entry.seen < entry.total)) throw failure('Project contains externally hard-linked files; create independent copies before enabling strict isolation.');
+  await scanIsolationMount(root);
   return root;
 }
 
@@ -174,6 +158,11 @@ export async function preflightProjectIsolation(projectPath: string): Promise<vo
 
 /** Used by Codex and the project terminal to create/reuse a container with no host network and only three explicit mounts. */
 export async function ensureProjectContainer(project: ProjectRepositoryRow): Promise<string> {
+  return (await prepareProjectContainer(project)).name;
+}
+
+// Retain the validated root with its preparation result; Git must not scan it twice.
+async function prepareProjectContainer(project: ProjectRepositoryRow): Promise<{ name: string; root: string }> {
   const pending = preparing.get(project.project_id);
   if (pending) return pending;
   const promise = (async () => {
@@ -192,14 +181,17 @@ export async function ensureProjectContainer(project: ProjectRepositoryRow): Pro
     await fs.mkdir(state, { recursive: true, mode: 0o700 });
     if (!egress) egress = startIsolationEgress(path.join(socketDirectory, 'proxy.sock')).catch((error) => { egress = undefined; throw error; });
     await egress;
-    const image = await ensureIsolationImage(isolationStateRoot());
+    const baseImage = await ensureIsolationImage(isolationStateRoot());
+    const baseImageId = (await executeIsolationDocker(['image', 'inspect', '--format', '{{.Id}}', baseImage])).stdout.trim();
+    const grants = await readIsolationMountGrants({ projectId: project.project_id, projectRoot: root, stateRoot: isolationStateRoot(), baseImageId, validateSource: validateIsolationPath });
+    const image = grants.imageId ?? baseImage;
     const imageId = (await executeIsolationDocker(['image', 'inspect', '--format', '{{.Id}}', image])).stdout.trim();
     const uid = 0;
     const gid = 0;
     const name = `cloudcli-isolated-${project.project_id}`;
     if (!/^[a-zA-Z0-9_-]+$/.test(name)) throw failure('Invalid isolated project identifier');
     const volume = `cloudcli-codex-state-${project.project_id}`;
-    const mounts = [[root, root], [socketDirectory, '/run/cloudcli-egress']];
+    const mounts: Array<[string, string, boolean]> = [[root, root, false], [socketDirectory, '/run/cloudcli-egress', true], ...grants.mounts.map(grant => [grant.source, grant.destination, grant.readOnly] as [string, string, boolean])];
     let container: AnyRecord | null = null;
     try { container = JSON.parse((await executeIsolationDocker(['inspect', name])).stdout)[0]; } catch { /* Missing container is created below. */ }
     if (container) {
@@ -221,7 +213,7 @@ export async function ensureProjectContainer(project: ProjectRepositoryRow): Pro
         || container.HostConfig.Memory !== 2 * 1024 ** 3 || container.HostConfig.NanoCpus !== 2_000_000_000 || container.HostConfig.PidsLimit !== 256
         || mounts.some(([source, destination]) => !container.HostConfig.Mounts?.some((mount: AnyRecord) => mount.Type === 'bind' && mount.Source === source && mount.Target === destination && mount.BindOptions?.NonRecursive === true))
         || actualMounts.length !== mounts.length + 1
-        || !actualMounts.some((mount: AnyRecord) => mount.Type === 'volume' && mount.Name === volume && mount.Destination === state && mount.RW) || mounts.some(([source, destination]) => !actualMounts.some((mount: AnyRecord) => mount.Source === source && mount.Destination === destination && (destination === '/run/cloudcli-egress' ? !mount.RW : mount.RW)))) {
+        || !actualMounts.some((mount: AnyRecord) => mount.Type === 'volume' && mount.Name === volume && mount.Destination === state && mount.RW) || mounts.some(([source, destination, readOnly]) => !actualMounts.some((mount: AnyRecord) => mount.Source === source && mount.Destination === destination && mount.RW === !readOnly))) {
         throw failure('Existing project container does not match its isolation policy. Remove only that project container and retry.');
       }
     } else {
@@ -244,7 +236,7 @@ export async function ensureProjectContainer(project: ProjectRepositoryRow): Pro
         '--tmpfs', `/home/codex:rw,nosuid,nodev,size=512m,uid=${uid},gid=${gid}`,
         '--env', `CODEX_HOME=${state}`,
         '--mount', `type=volume,src=${volume},dst=${state}`,
-        ...mounts.flatMap(([source, destination]) => ['--mount', `type=bind,src=${source},dst=${destination},bind-recursive=disabled${destination === '/run/cloudcli-egress' ? ',readonly' : ''}`]), image];
+        ...mounts.flatMap(([source, destination, readOnly]) => ['--mount', `type=bind,src=${source},dst=${destination},bind-recursive=disabled${readOnly ? ',readonly' : ''}`]), image];
       await executeIsolationDocker(args, { timeout: 30_000 });
     }
     if (oldOwner && oldOwner !== process.pid && container?.State?.Running) {
@@ -253,11 +245,12 @@ export async function ensureProjectContainer(project: ProjectRepositoryRow): Pro
     }
     if (!container?.State?.Running) await executeIsolationDocker(['start', name], { timeout: 30_000 });
     await waitForContainerProxy(name);
+    await ensureIsolationCodex(name, isolationStateRoot());
     await fs.writeFile(ownerFile, String(process.pid), { mode: 0o600 });
     await seedCredentials(state, name);
     if (process.env.CLOUDCLI_ISOLATION_SSH_AGENT === '1') await configureContainerSshAccess(name);
     if (!users.get(state) && !idleTimers.has(name)) holdContainer(name, state)();
-    return name;
+    return { name, root };
   })();
   preparing.set(project.project_id, promise);
   try { return await promise; } finally { preparing.delete(project.project_id); }
@@ -396,8 +389,7 @@ export async function removeProjectIsolation(project: ProjectRepositoryRow): Pro
 
 /** Git module leases the existing project container; all commands and file IO stay in its namespaces. */
 export async function isolatedGitLaunch(project: ProjectRepositoryRow) {
-  const root = await validateIsolationPath(project.project_path);
-  const name = await ensureProjectContainer(project);
+  const { name, root } = await prepareProjectContainer(project);
   const release = holdContainer(name, path.join(isolationStateRoot(), project.project_id, 'codex'));
   return {
     root,

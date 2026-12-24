@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Bot, Clock3, Download, Expand, ExternalLink, Loader2, MonitorPlay, RefreshCw, Settings, Square, Trash2, X } from 'lucide-react';
 
-import { cn } from '@/shared/utils';
+import { cn, formatCompactAge } from '@/shared/utils';
 import { Badge, Button } from '@/shared/ui';
 import { api, readApiJson, ApiRequestError } from '@/shared/api';
 import type { SettingsMainTab } from '@/shared/types';
@@ -69,14 +69,7 @@ function formatRelativeTime(value: string | null, t: TranslateFn): string {
   const timestamp = Date.parse(value);
   if (!Number.isFinite(timestamp)) return t('browserUse.unknown');
 
-  const elapsedSeconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
-  if (elapsedSeconds < 10) return t('browserUse.justNow');
-  if (elapsedSeconds < 60) return t('browserUse.secondsAgo', { n: elapsedSeconds });
-  const elapsedMinutes = Math.round(elapsedSeconds / 60);
-  if (elapsedMinutes < 60) return t('browserUse.minutesAgo', { n: elapsedMinutes });
-  const elapsedHours = Math.round(elapsedMinutes / 60);
-  if (elapsedHours < 24) return t('browserUse.hoursAgo', { n: elapsedHours });
-  return t('browserUse.daysAgo', { n: Math.round(elapsedHours / 24) });
+  return formatCompactAge(value, new Date());
 }
 
 function getDomain(url: string | null, t: TranslateFn): string {

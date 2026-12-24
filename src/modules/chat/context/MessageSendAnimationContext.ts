@@ -44,12 +44,12 @@ export function useMessageSendAnimation(content: string, enabled = true, timesta
     Object.assign(clone.style, {
       position: 'fixed', left: '0', top: '0', width: `${origin.rect.width}px`, height: `${origin.rect.height}px`, maxWidth: 'none',
       maxHeight: `${window.innerHeight}px`, overflow: 'hidden', margin: '0', pointerEvents: 'none',
-      zIndex: '80', willChange: 'transform, width, height, opacity', transformOrigin: 'top left', visibility: 'visible',
+      zIndex: '80', willChange: 'transform, opacity', transformOrigin: 'top left', visibility: 'visible',
       fontFamily: computed.fontFamily, fontSize: computed.fontSize, lineHeight: computed.lineHeight,
       transform: `translate(${sourceX}px, ${sourceY}px)`, opacity: '0.7',
     });
-    // Resize the floating bubble instead of stretching its text. Only this fixed
-    // copy reflows; the transcript and its scroll height remain unchanged.
+    // Animate an isolated copy. The transcript row is never resized, and the text
+    // keeps its computed font size while the copy changes width and height.
     const bubble = clone.querySelector<HTMLElement>('.group.rounded-2xl');
     if (bubble) {
       bubble.style.width = '100%';

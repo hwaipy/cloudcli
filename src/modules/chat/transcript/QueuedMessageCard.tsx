@@ -1,15 +1,18 @@
-import { ChevronDownIcon, ChevronUpIcon, CornerDownRightIcon, GripVerticalIcon, PaperclipIcon, PencilIcon, Trash2Icon } from 'lucide-react';
+import { Copy, Zap, Pencil, ArrowUp, ArrowDown, Trash2, ChevronDownIcon, ChevronUpIcon, CornerDownRightIcon, GripVerticalIcon, PaperclipIcon, PencilIcon, Trash2Icon } from 'lucide-react';
 import type { DragEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { copyTextToClipboard } from '@/shared/utils';
 import { useOptionalAuth } from '@/modules/auth';
 import { useMessageSendAnimation } from '@/modules/chat/context/MessageSendAnimationContext';
+import type { MessageDelivery } from '@/shared/types';
+import { MessageDeliveryStatus } from '@/modules/chat/transcript/MessageDeliveryStatus';
 import { LongUserMessage } from '@/modules/chat/transcript/LongUserMessage';
 import { AccountAvatar, useAppContextMenu } from '@/shared/ui';
 
 type QueuedMessageCardProps = {
   content: string;
+  delivery?: MessageDelivery;
   attachmentCount?: number;
   position: number;
   total: number;
@@ -28,7 +31,7 @@ type QueuedMessageCardProps = {
 
 /** Used by QueuedMessagesList to show queued turns like user messages with queue controls. */
 export default function QueuedMessageCard({
-  content, attachmentCount = 0, position, total, isDropTarget, canSteer,
+  content, delivery, attachmentCount = 0, position, total, isDropTarget, canSteer,
   onEdit, onSteer, onDelete, onMoveUp, onMoveDown, onDragStart, onDragOver, onDrop, onDragEnd,
 }: QueuedMessageCardProps) {
   const openContextMenu = useAppContextMenu();
@@ -40,12 +43,12 @@ export default function QueuedMessageCard({
     <div
       className="flex w-full justify-end px-3 sm:px-0"
       onContextMenu={(event) => openContextMenu(event, [
-        { key: 'copy', label: '复制消息', onSelect: async () => { if (!await copyTextToClipboard(content)) throw new Error('复制失败'); } },
-        ...(canSteer ? [{ key: 'steer', label: 'Steer：立即追加指令', onSelect: onSteer }] : []),
-        { key: 'edit', label: '编辑排队消息', onSelect: onEdit },
-        { key: 'up', label: '上移', disabled: position === 1, onSelect: onMoveUp },
-        { key: 'down', label: '下移', disabled: position === total, onSelect: onMoveDown },
-        { key: 'delete', label: '删除排队消息', isDanger: true, showDividerBefore: true, onSelect: onDelete },
+        { icon: Copy, key: 'copy', label: '复制消息', onSelect: async () => { if (!await copyTextToClipboard(content)) throw new Error('复制失败'); } },
+        ...(canSteer ? [{ icon: Zap, key: 'steer', label: 'Steer：立即追加指令', onSelect: onSteer }] : []),
+        { icon: Pencil, key: 'edit', label: '编辑排队消息', disabled: Boolean(delivery), onSelect: onEdit },
+        { icon: ArrowUp, key: 'up', label: '上移', disabled: Boolean(delivery) || position === 1, onSelect: onMoveUp },
+        { icon: ArrowDown, key: 'down', label: '下移', disabled: Boolean(delivery) || position === total, onSelect: onMoveDown },
+        { icon: Trash2, key: 'delete', label: '删除排队消息', disabled: Boolean(delivery), isDanger: true, showDividerBefore: true, onSelect: onDelete },
       ])}
       onDragOver={onDragOver}
       onDrop={onDrop}
@@ -65,6 +68,7 @@ export default function QueuedMessageCard({
               </div>
             )}
             <div className="mt-1 flex flex-wrap items-center justify-end gap-0.5 text-xs text-muted-foreground">
+              <MessageDeliveryStatus delivery={delivery} />
               {canSteer && (
                 <button type="button" onClick={onSteer}
                   aria-label={t('input.queue.steer', { defaultValue: 'Steer' })}
@@ -74,13 +78,13 @@ export default function QueuedMessageCard({
                   {t('input.queue.steer', { defaultValue: 'Steer' })}
                 </button>
               )}
-              <button type="button" onClick={onMoveUp} disabled={position === 1}
+              <button type="button" onClick={onMoveUp} disabled={Boolean(delivery) || position === 1}
                 aria-label={t('input.queue.moveUp', { defaultValue: 'Move queued message up' })}
                 title={t('input.queue.moveUp', { defaultValue: 'Move queued message up' })}
                 className="flex h-7 w-7 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent">
                 <ChevronUpIcon className="h-4 w-4" />
               </button>
-              <button type="button" onClick={onMoveDown} disabled={position === total}
+              <button type="button" onClick={onMoveDown} disabled={Boolean(delivery) || position === total}
                 aria-label={t('input.queue.moveDown', { defaultValue: 'Move queued message down' })}
                 title={t('input.queue.moveDown', { defaultValue: 'Move queued message down' })}
                 className="flex h-7 w-7 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent">
@@ -89,7 +93,7 @@ export default function QueuedMessageCard({
               {total > 1 && (
                 <button
                   type="button"
-                  draggable
+                  draggable={!delivery}
                   onDragStart={onDragStart}
                   onDragEnd={onDragEnd}
                   aria-label={t('input.queue.drag', { defaultValue: 'Drag to reorder queued message {{position}}', position })}
@@ -98,13 +102,13 @@ export default function QueuedMessageCard({
                   <GripVerticalIcon className="h-3.5 w-3.5" />
                 </button>
               )}
-              <button type="button" onClick={onEdit}
+              <button type="button" disabled={Boolean(delivery)} onClick={onEdit}
                 aria-label={t('input.queue.edit', { defaultValue: 'Edit queued message' })}
                 title={t('input.queue.edit', { defaultValue: 'Edit queued message' })}
                 className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground">
                 <PencilIcon className="h-3.5 w-3.5" />
               </button>
-              <button type="button" onClick={onDelete}
+              <button type="button" disabled={Boolean(delivery)} onClick={onDelete}
                 aria-label={t('input.queue.delete', { defaultValue: 'Delete queued message' })}
                 title={t('input.queue.delete', { defaultValue: 'Delete queued message' })}
                 className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive">

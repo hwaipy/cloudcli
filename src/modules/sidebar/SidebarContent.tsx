@@ -2,12 +2,13 @@ import type { TFunction } from 'i18next';
 import { Activity, Folder, MessageSquare, Search } from 'lucide-react';
 import { type ReactNode } from 'react';
 
+import { MessageSyncStatus } from '@/modules/sidebar/MessageSyncStatus';
 import { SidebarSessionCollection } from '@/modules/sidebar/SidebarSessionCollection';
 import SidebarFooter from '@/modules/sidebar/SidebarFooter';
 import SidebarHeader from '@/modules/sidebar/SidebarHeader';
 import SidebarProjectList from '@/modules/sidebar/SidebarProjectList';
 import SidebarRecentConversations from '@/modules/sidebar/SidebarRecentConversations';
-import { formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
+import { formatCompactAge } from '@/shared/utils';
 import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationSearchResults, Project, RecentConversationListItem, ReleaseInfo, SearchProgress, SidebarProjectListProps, SidebarSearchMode } from '@/shared/types';
 import { ScrollArea } from '@/shared/ui';
 
@@ -45,7 +46,7 @@ type SidebarContentProps = {
   archivedSessions: ArchivedSessionListItem[];
   stashedProjects?: ArchivedProjectListItem[];
   stashedSessions?: ArchivedSessionListItem[];
-  stashedUnavailable?:boolean;
+  collectionWarning?: string;
   archivedSessionsCount: number;
   isArchivedSessionsLoading: boolean;
   recentConversations: RecentConversationListItem[];
@@ -94,7 +95,7 @@ export default function SidebarContent({
   archivedSessions,
   stashedSessions = [],
   stashedProjects = [],
-  stashedUnavailable=false,
+  collectionWarning,
   archivedSessionsCount,
   isArchivedSessionsLoading,
   recentConversations,
@@ -136,7 +137,7 @@ export default function SidebarContent({
   return (
     <div
       className="flex h-full flex-col bg-background/80 backdrop-blur-sm md:w-full md:select-none"
-      style={{}}
+      style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
     >
       <SidebarHeader
         isPWA={isPWA}
@@ -320,10 +321,13 @@ export default function SidebarContent({
               )}
             </div>
           ) : null
-        ) : searchMode === 'stashed' && stashedUnavailable ? (<div role="alert" className="px-4 py-6 text-sm text-muted-foreground">Stashed 暂不可用。请确认后端在线，并手动重启已部署新版本的后端。</div>) : searchMode === 'stashed' || searchMode === 'archived' ? (
-          <SidebarSessionCollection sessions={searchMode==='stashed'?stashedSessions:archivedSessions}
+        ) : searchMode === 'stashed' || searchMode === 'archived' ? (
+          <>
+          {collectionWarning && <p role="alert" className="mx-3 my-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-muted-foreground">{collectionWarning}</p>}
+          {(!collectionWarning || (searchMode === 'stashed' ? stashedSessions.length + stashedProjects.length : archivedSessions.length + archivedProjects.length) > 0) && <SidebarSessionCollection sessions={searchMode==='stashed'?stashedSessions:archivedSessions}
             archivedProjects={searchMode==='archived'?archivedProjects:stashedProjects}
-            projectListProps={projectListProps} onOpen={onArchivedSessionClick} loading={isArchivedSessionsLoading} query={searchFilter} />
+            projectListProps={projectListProps} onOpen={onArchivedSessionClick} loading={isArchivedSessionsLoading} query={searchFilter} />}
+          </>
         ) : searchMode === 'conversations' ? (
           <SidebarRecentConversations
             conversations={recentConversations}
@@ -388,6 +392,7 @@ export default function SidebarContent({
           t={t}
         />
       )}
+      <MessageSyncStatus backendId={projectListProps.selectedSession?.__hubBackendId ?? projectListProps.selectedProject?.__hubBackendId} provider={projectListProps.selectedSession?.provider ?? projectListProps.selectedSession?.__provider} />
     </div>
   );
 }

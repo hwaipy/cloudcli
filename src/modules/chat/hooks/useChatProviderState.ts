@@ -39,7 +39,9 @@ const CODEX_LUNA_DEFAULT_MIGRATION_KEY = 'codex-model-default-gpt-6-luna';
 
 const migrateCodexDefaultModel = (): void => {
   if (localStorage.getItem(CODEX_LUNA_DEFAULT_MIGRATION_KEY) === '1') return;
-  localStorage.setItem(providerModelStorageKey('codex'), 'gpt-6-luna');
+  if (!localStorage.getItem(providerModelStorageKey('codex'))) {
+    localStorage.setItem(providerModelStorageKey('codex'), 'gpt-6-luna');
+  }
   localStorage.setItem(CODEX_LUNA_DEFAULT_MIGRATION_KEY, '1');
 };
 
@@ -647,19 +649,18 @@ export function useChatProviderState({ selectedSession, selectedProject, isActiv
   /**
    * Applies a model choice.
    *
-   * The pick always becomes the per-provider default so the next new chat
-   * inherits it, and — when a session is open — is also recorded against that
-   * session so reopening it later restores this model.
+   * New-chat choices become the remembered per-provider default. Changing an
+   * existing session only changes that session, preserving the last new-chat
+   * choice for the next creation.
    */
   const selectProviderModel = useCallback(async (
     targetProvider: LLMProvider,
     model: string,
     sessionId?: string | null,
   ) => {
-    setStoredProviderModel(targetProvider, model);
-
     const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
     if (!normalizedSessionId) {
+      setStoredProviderModel(targetProvider, model);
       return { scope: 'default' as const, model };
     }
 

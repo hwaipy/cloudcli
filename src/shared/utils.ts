@@ -19,6 +19,27 @@ export function formatDateTime24(
   return new Intl.DateTimeFormat(locales, { ...options, hourCycle: 'h23' }).format(date);
 }
 
+/** Formats elapsed milliseconds with locale-independent s/min/h units; subordinate fields are two digits. Invalid durations stay unknown. */
+export function formatDuration(durationMs: number): string {
+  if (!Number.isFinite(durationMs) || durationMs < 0) return '—';
+  const seconds = Math.round(durationMs / 1000);
+  const tail = String(seconds % 60).padStart(2, '0');
+  if (seconds >= 3600) return `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, '0')}min ${tail}s`;
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}min ${tail}s`;
+}
+
+/** Formats relative-age badges in whole min/h/d units without rounding into a later unit; future timestamps clamp to the newest bucket. */
+export function formatCompactAge(value: string | null | undefined, now: Date): string {
+  if (!value) return '';
+  const timestamp = new Date(value).getTime();
+  if (!Number.isFinite(timestamp) || !Number.isFinite(now.getTime())) return '';
+  const minutes = Math.floor(Math.max(0, now.getTime() - timestamp) / 60000);
+  if (minutes < 1) return '<1min';
+  if (minutes < 60) return `${minutes}min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+}
+
 // ---------------------------
 
 //----------------- CHAT TRANSCRIPT BOUNDARY ------------
@@ -106,6 +127,14 @@ export function getHubRequestBackend(url: string, body?: BodyInit | null): strin
   if (typeof body !== 'string') return null;
   try {
     const payload = JSON.parse(body) as Record<string, unknown>;
+    // Built-in commands carry their owner inside context, not at the body root.
+    // Prefer the session so similarly named projects on other backends cannot steal a command.
+    if (parsed.pathname === '/api/commands/execute' && payload.context && typeof payload.context === 'object') {
+      const context = payload.context as Record<string, unknown>;
+      const owner = getHubResourceBackend('session', typeof context.sessionId === 'string' ? context.sessionId : null)
+        ?? getHubResourceBackend('project', typeof context.projectId === 'string' ? context.projectId : null);
+      if (owner) return owner;
+    }
     const scope = typeof payload.scope === 'string' ? payload.scope : null;
     if (scope) {
       const owner = scope.startsWith('project:')
@@ -421,3 +450,181 @@ export function clearDesktopSessionNotifications(sessionIds: string[], backendId
       backendId: getHubResourceBackend('session', sessionId) ?? backendId ?? '' })) });
   }).catch(() => {});
 }
+
+//----------------- CHAT QUOTE PRESENTATION ------------
+/** Recognizes generated quote attachments, including older Unicode names and their server-sanitized basenames. Ordinary Markdown files remain files. */
+export function isChatQuoteAttachment(file: { name?: string; path?: string }): boolean {
+  return [file.name, file.path?.split(/[\\/]/).pop()].some(name =>
+    typeof name === 'string' && /(?:cloudcli-quote|引用|_{2,})-\d{13}-[a-f0-9]{8}\.md$/i.test(name));
+}
+
+/** Extracts a rendered chat selection as readable Markdown, replacing each KaTeX tree with its original LaTeX exactly once. A partial formula selection includes the whole formula to preserve its meaning. */
+export function readChatSelectionText(selection: Selection | null = window.getSelection()): string {
+  if (!selection?.rangeCount || selection.isCollapsed) return '';
+  const range = selection.getRangeAt(0).cloneRange();
+  const mathAt = (node: Node): Element | null => {
+    const element = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
+    const math = element?.closest('.katex');
+    return math?.closest('.katex-display') ?? math ?? null;
+  };
+  const startMath = mathAt(range.startContainer);
+  const endMath = mathAt(range.endContainer);
+  if (startMath) range.setStartBefore(startMath);
+  if (endMath) range.setEndAfter(endMath);
+  const codeText = (text: string, block: boolean): string => {
+    const length = Math.max(block ? 3 : 1, ...(text.match(/`+/g) ?? []).map(ticks => ticks.length + 1));
+    const fence = '`'.repeat(length);
+    return block ? `\n\n${fence}\n${text}\n${fence}\n\n` : `${fence} ${text} ${fence}`;
+  };
+  const common = range.commonAncestorContainer;
+  const commonElement = common.nodeType === Node.ELEMENT_NODE ? common as Element : common.parentElement;
+  const commonCode = commonElement?.closest('code');
+  if (commonCode) return codeText(range.toString(), commonCode.parentElement?.tagName === 'PRE').trim();
+  const fragment = range.cloneContents();
+  for (const math of fragment.querySelectorAll('.katex')) {
+    const latex = math.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
+    if (!latex) continue;
+    const display = math.closest('.katex-display');
+    (display ?? math).replaceWith(document.createTextNode(display ? `\n\n$$\n${latex}\n$$\n\n` : `\\(${latex}\\)`));
+  }
+  const read = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+    if (!(node instanceof Element)) return Array.from(node.childNodes, read).join('');
+    if (node.tagName === 'BR') return '\n';
+    if (node.tagName === 'PRE') return codeText(node.textContent ?? '', true);
+    if (node.tagName === 'CODE') return codeText(node.textContent ?? '', false);
+    const text = Array.from(node.childNodes, read).join('');
+    if (node.tagName === 'LI') return `\n- ${text}\n`;
+    if (/^(P|DIV|BLOCKQUOTE|H[1-6]|PRE|TR)$/.test(node.tagName)) return `\n\n${text}\n\n`;
+    return text;
+  };
+  return read(fragment).replace(/\n{3,}/g, '\n\n').trim();
+}
+
+//----------------- VISIBLE BACKGROUND POLLING ------------
+
+/** Shared by workspace and sidebar polls: one in-flight request, no hidden-tab work, immediate foreground recovery. */
+export function startVisiblePolling(refresh: () => Promise<unknown> | unknown, intervalMs: number, immediate = true): () => void {
+  let stopped = false;
+  let pending = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const schedule = () => { if (!stopped) timer = setTimeout(() => void run(), intervalMs); };
+  const run = async () => {
+    if (stopped || pending) return;
+    if (timer) clearTimeout(timer);
+    if (document.visibilityState === 'hidden') { schedule(); return; }
+    pending = true;
+    try { await refresh(); } catch { /* Poll owners display failures; the scheduler must keep recovering. */ }
+    finally { pending = false; schedule(); }
+  };
+  const wake = () => { if (document.visibilityState !== 'hidden') void run(); };
+  window.addEventListener('focus', wake);
+  window.addEventListener('online', wake);
+  document.addEventListener('visibilitychange', wake);
+  if (immediate) void run(); else schedule();
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    window.removeEventListener('focus', wake);
+    window.removeEventListener('online', wake);
+    document.removeEventListener('visibilitychange', wake);
+  };
+}
+
+//----------------- GLOBAL MESSAGE SYNC TELEMETRY ------------
+// Device-local payload counters; no message contents or credentials are retained.
+let received = 0;
+let sent = 0;
+// Unsupported transfer measurements are explicit gaps, never decoded-byte estimates.
+let sentUnknown=0,receivedUnknown=0;
+let active = 0;
+let pending = 0;
+let failures = 0;
+// Hub cursor catch-up is sampled separately from backend fallback downloads.
+let archiveActive = 0;
+let archivePending = 0;
+let archiveFailures = 0;
+let waitingSources = 0;
+let outgoing = 0;
+let blocked = 0;
+const encoder = new TextEncoder();
+/** Counts measured compressed/identity transport body bytes, without retaining content. */
+export function recordMessageTraffic(direction: 'up' | 'down', value: string | number): void {
+  const bytes = typeof value === 'number' ? value : encoder.encode(value).byteLength;
+  if (direction === 'up') sent += bytes; else received += bytes;
+}
+/** Missing browser transport metadata must not be shown as measured zero traffic. */
+export function recordUnmeasuredTraffic(direction: 'up' | 'down'): void {
+  if(direction==='up')sentUnknown++;else receivedUnknown++;
+}
+/** Browser WebSocket events expose identity bodies only; compressed frames are opaque. */
+export function recordWebSocketTraffic(direction: 'up' | 'down', value: string, compressed=false): void {
+  if(compressed)recordUnmeasuredTraffic(direction);else recordMessageTraffic(direction,value);
+}
+/** The app-level history coordinator publishes pending download and error counts. */
+export function updateMessageSyncQueue(downloads: number, queued: number, errors = 0): void {
+  active = downloads; pending = queued; failures = errors;
+}
+/** The Hub cursor coordinator reports independently of legacy backend fallback. */
+export function updateHubArchiveSync(downloads: number, queued: number, errors = 0, waiting = 0): void {
+  archiveActive = downloads; archivePending = queued; archiveFailures = errors; waitingSources = waiting;
+}
+/** The app-level outbox publishes pending and failed send counts. */
+export function updateOutgoingSyncQueue(pending: number, failed: number): void { outgoing = pending; blocked = failed; }
+/** Sidebar samples this lightweight aggregate once per second. */
+export function readMessageSyncTraffic() { return { received, sent, sentUnknown, receivedUnknown, active: active + archiveActive, pending: pending + archivePending, failures: failures + archiveFailures, outgoing, blocked, waitingSources }; }
+/** Count compressed HTTP bodies once complete. Content-Length refers to the
+ * encoded network body even when fetch exposes a decoded stream (Electron too).
+ * Chunked browser responses use Resource Timing; unavailable metrics stay unknown. */
+export function measureMessageResponse(response: Response, timing?: {url:string;startedAt:number}): Response {
+  // Chromium/custom transports may expose an empty stream on a bodyless status.
+  // Reconstructing a 304/204/205 Response with any stream throws before callers can validate caches.
+  if ([101, 204, 205, 304].includes(response.status) || !response.body || typeof response.body.pipeThrough !== 'function') return response;
+  const declared=response.headers.get('Content-Length');
+  const length=declared!==null&&/^\d+$/.test(declared)?Number(declared):null;
+  const finish=()=>{
+    if(length!==null&&Number.isSafeInteger(length)){recordMessageTraffic('down',length);return;}
+    const entries=timing&&typeof performance.getEntriesByName==='function'
+      ? performance.getEntriesByName(timing.url,'resource') as PerformanceResourceTiming[]:[];
+    const entry=entries.filter(row=>row.startTime>=timing!.startedAt-1).at(-1);
+    const encoding=response.headers.get('Content-Encoding');
+    // Custom protocol handlers can expose decoded bytes as both sizes. Never
+    // substitute those for an opaque compressed network response.
+    if(entry&&Number.isFinite(entry.encodedBodySize)&&(!encoding||encoding==='identity'||entry.encodedBodySize<entry.decodedBodySize)) {
+      recordMessageTraffic('down',entry.transferSize===0?0:entry.encodedBodySize);
+    }else recordUnmeasuredTraffic('down');
+  };
+  const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk,controller){controller.enqueue(chunk);},
+    flush(){setTimeout(finish,0);},
+  }));
+  return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
+//----------------- SHARED MESSAGE ATTACHMENT UPLOAD ------------
+/** Shared attachment transport for live composers and restored global outbox jobs. */
+export const uploadAttachmentFiles = async (files: File[], backendId?: string): Promise<unknown[]> => {
+  if (files.length === 0) {
+    return [];
+  }
+
+  const transport = await import('@/shared/api');
+  const formData = new FormData();
+  files.forEach((file) => {
+    formData.append('files', file);
+  });
+
+  const response = await transport.api.assets.uploadFiles(formData, backendId, { signal: AbortSignal.timeout(120_000) });
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const detail = typeof body?.error === 'string' ? body.error : body?.error?.message;
+    throw new transport.ApiRequestError(detail || (response.status === 413 ? '服务器拒绝了附件大小（HTTP 413）。' : `上传失败（HTTP ${response.status}）。`), { status: response.status });
+  }
+
+  const result = await response.json();
+  if (!Array.isArray(result.attachments) || result.attachments.length !== files.length) {
+    throw new Error('File upload returned an incomplete result');
+  }
+  return result.attachments;
+};

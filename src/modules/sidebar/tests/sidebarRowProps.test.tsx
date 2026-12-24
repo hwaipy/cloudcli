@@ -303,3 +303,20 @@ test('the sorted session list is the same array until the project itself changes
     'a replaced project must not read a stale entry',
   );
 });
+
+test('a refresh keeps existing project rows visible instead of replacing them with loading UI', () => {
+  recordedProjectRowProps.length = 0;
+  const view = render(<SidebarProjectList {...listProps(null)} isLoading />);
+  assert.ok(recordedProjectRowProps.length > 0);
+  assert.equal(view.container.querySelector('.animate-spin'), null);
+});
+
+test('an empty startup uses one stable spinner without per-backend counters', () => {
+  const props = { ...listProps(null), projects: [], filteredProjects: [], isLoading: true };
+  const view = render(<SidebarProjectList {...props} />);
+  const spinner = view.container.querySelector('.animate-spin');
+  assert.ok(spinner);
+  view.rerender(<SidebarProjectList {...props} loadingProgress={{ current: 8, total: 10 } as SidebarProjectListProps['loadingProgress']} />);
+  assert.equal(view.container.querySelector('.animate-spin'), spinner);
+  assert.equal(view.container.textContent?.includes('8/10'), false);
+});

@@ -146,10 +146,13 @@ test('session permission mode is read from the database across requests and vali
     const invalid = await fetch(`${url}/permission-mode`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ permissionMode: 'plan' }),
+      body: JSON.stringify({ permissionMode: 'unsupported-mode' }),
     });
     assert.equal(invalid.status, 400);
     assert.equal(await readMode(), 'acceptEdits');
+    const plan = await fetch(`${url}/permission-mode`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ permissionMode: 'plan' }) });
+    assert.equal(plan.status, 200);
+    assert.equal(await readMode(), 'plan');
   });
 });
 
@@ -698,5 +701,18 @@ test('the workflow agent route reads an agent\'s timeline and status from its ru
     const missing = await missingResponse.json() as { error: { code: string } };
     assert.equal(missingResponse.status, 404);
     assert.equal(missing.error.code, 'WORKFLOW_AGENT_NOT_FOUND');
+  });
+});
+
+test('client session UUID makes creation retries idempotent and cannot be reused in a different conversation', async () => {
+  await withProviderServer(async (baseUrl, workspacePath) => {
+    const clientSessionId = '00000000-0000-4000-8000-000000000001';
+    const create = (extra: object = {}) => fetch(`${baseUrl}/api/providers/sessions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'codex', projectPath: workspacePath, initialMessage: 'one conversation', clientSessionId, ...extra }) });
+    const first = await create(); assert.equal(first.status, 201);
+    const second = await create(); assert.equal(second.status, 201);
+    assert.equal(((await first.json()) as {data:{sessionId:string}}).data.sessionId, clientSessionId);
+    assert.equal(((await second.json()) as {data:{sessionId:string}}).data.sessionId, clientSessionId);
+    assert.equal((await create({ provider: 'claude' })).status, 409);
+    assert.equal((await create({ clientSessionId: 'invalid' })).status, 400);
   });
 });

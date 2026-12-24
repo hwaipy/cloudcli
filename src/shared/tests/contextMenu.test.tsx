@@ -1,3 +1,4 @@
+import { MousePointer2, Trash2, Copy } from 'lucide-react';
 import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -11,7 +12,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); writeText.mockClear(); readTe
 function clipboard() { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText, readText } }); }
 function Scoped({ action = () => {} }: { action?: () => void }) {
   const open = useAppContextMenu();
-  return <div data-testid="scope" onContextMenu={(event) => open(event, [{ key: 'specific', label: 'Scoped action', onSelect: action }, { key: 'disabled', label: 'Disabled action', onSelect: action, disabled: true }])}>
+  return <div data-testid="scope" onContextMenu={(event) => open(event, [{ icon: MousePointer2, key: 'specific', label: 'Scoped action', onSelect: action }, { icon: MousePointer2, key: 'disabled', label: 'Disabled action', onSelect: action, disabled: true }])}>
     <a href="https://example.com/file">Link</a><pre>const value = 1;</pre><input aria-label="draft" defaultValue="draft" />
   </div>;
 }
@@ -20,6 +21,9 @@ test('scoped menus combine link actions, close on selection, and execute once', 
   render(<ContextMenuProvider><Scoped action={action} /></ContextMenuProvider>);
   fireEvent.contextMenu(screen.getByText('Link'), { clientX: 40, clientY: 30 });
   expect(screen.getAllByRole('menu')).toHaveLength(1);
+  for (const item of screen.getAllByRole('menuitem')) {
+    expect(item.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+  }
   expect(screen.getByRole('menuitem', { name: '在新标签页打开链接' })).toBeTruthy();
   fireEvent.click(screen.getByRole('menuitem', { name: '复制链接地址' }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith('https://example.com/file'));
@@ -34,7 +38,7 @@ test('inputs override surrounding actions and clipboard paste updates a controll
     const open = useAppContextMenu();
     // Controlled text verifies the same change path as the composer.
     const [value, setValue] = useState('draft');
-    return <div onContextMenu={(event) => open(event, [{ key: 'delete', label: 'Delete project', onSelect: () => {} }])}><textarea aria-label="controlled" value={value} onChange={(event) => setValue(event.target.value)} /><output>{value}</output></div>;
+    return <div onContextMenu={(event) => open(event, [{ icon: Trash2, key: 'delete', label: 'Delete project', onSelect: () => {} }])}><textarea aria-label="controlled" value={value} onChange={(event) => setValue(event.target.value)} /><output>{value}</output></div>;
   }
   render(<ContextMenuProvider><Draft /></ContextMenuProvider>);
   const field = screen.getByRole('textbox') as HTMLTextAreaElement;
@@ -109,7 +113,7 @@ test('Escape dismisses the context menu before the containing dialog', async () 
 
 test('opening a context menu closes an existing overflow menu', async () => {
   const { ActionMenu } = await import('@/shared/ui/ActionMenu');
-  render(<ContextMenuProvider><ActionMenu label="Overflow" items={[{ key: 'old', label: 'Old action', onSelect: () => {} }]} /><Scoped /></ContextMenuProvider>);
+  render(<ContextMenuProvider><ActionMenu label="Overflow" items={[{ icon: MousePointer2, key: 'old', label: 'Old action', onSelect: () => {} }]} /><Scoped /></ContextMenuProvider>);
   fireEvent.click(screen.getByRole('button', { name: 'Overflow' }));
   expect(screen.getByRole('menuitem', { name: 'Old action' })).toBeTruthy();
   fireEvent.contextMenu(screen.getByTestId('scope'));
@@ -120,7 +124,7 @@ test('opening a context menu closes an existing overflow menu', async () => {
 test('scoped actions replace generic actions with the same key instead of duplicating menu rows', () => {
   function SessionLink() {
     const open = useAppContextMenu();
-    return <a href="/session/one" onContextMenu={(event) => open(event, [{ key: 'copy-link', label: '复制会话链接', onSelect: () => {} }])}>Session</a>;
+    return <a href="/session/one" onContextMenu={(event) => open(event, [{ icon: Copy, key: 'copy-link', label: '复制会话链接', onSelect: () => {} }])}>Session</a>;
   }
   render(<ContextMenuProvider><SessionLink /></ContextMenuProvider>);
   fireEvent.contextMenu(screen.getByText('Session'));

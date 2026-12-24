@@ -53,21 +53,22 @@ export class WebUpdates {
       if (/^[a-f0-9]{64}(?:\.tmp)?$/.test(file) && !retained.has(file)) await fs.rm(path.join(this.directory, 'files', file)).catch(() => {});
     }
   }
-  async check() {
+  async check(force = false) {
+    if (force && this.checking) await this.checking;
     if (this.checking) return this.checking;
-    this.checking = this.download().finally(() => { this.checking = null; });
+    this.checking = this.download(force).finally(() => { this.checking = null; });
     return this.checking;
   }
-  async download() {
+  async download(force = false) {
     const response = await this.fetch(new URL('desktop-assets.json', this.base).href, { cache: 'no-store', signal: AbortSignal.timeout(30_000) });
     if (!response.ok) throw new Error(`Web update check failed: ${response.status}`);
     const candidate = validateManifest(await response.json());
-    if (candidate.id === this.active?.id) { this.pending = null; await this.save(); this.onState({ phase: 'idle' }); return; }
+    if (!force && candidate.id === this.active?.id) { this.pending = null; await this.save(); this.onState({ phase: 'idle' }); return; }
     await fs.mkdir(path.join(this.directory, 'files'), { recursive: true });
     let done = 0; const total = candidate.assets.reduce((sum, asset) => sum + asset.bytes, 0);
     for (const asset of candidate.assets) {
-      if (!await this.verified(asset)) {
-        const result = await this.fetch(new URL(asset.file, this.base).href, { signal: AbortSignal.timeout(60_000) });
+      if (force || !await this.verified(asset)) {
+        const result = await this.fetch(new URL(asset.file, this.base).href, { cache: force ? 'reload' : 'default', signal: AbortSignal.timeout(60_000) });
         if (!result.ok) throw new Error(`Asset download failed: ${result.status}`);
         const chunks = []; let size = 0;
         for await (const chunk of result.body) { size += chunk.length; if (size > asset.bytes) throw new Error('Asset size exceeded'); chunks.push(chunk); this.onState({ phase: 'downloading', percent: Math.round((done + size) / Math.max(total, 1) * 100) }); }
@@ -77,7 +78,7 @@ export class WebUpdates {
       }
       done += asset.bytes;
     }
-    if (candidate.id === this.active?.id) { this.pending = null; await this.save(); this.onState({ phase: 'idle' }); return; }
+    if (!force && candidate.id === this.active?.id) { this.pending = null; await this.save(); this.onState({ phase: 'idle' }); return; }
     this.pending = candidate; await this.save(); this.onState({ phase: 'ready', version: candidate.id.slice(0, 8) });
   }
   async apply() { if (!this.pending) return; this.active = this.pending; this.pending = null; await this.save(); }
